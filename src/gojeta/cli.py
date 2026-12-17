@@ -103,6 +103,15 @@ def _bootstrap_org(name: str, slug: str, kind: str, key_name: str) -> int:
     return 0
 
 
+def purge_idempotency(owner_url: str) -> int:
+    """Delete idempotency rows older than 24 h (as gojeta_owner); return the count."""
+    with psycopg.connect(_psycopg_dsn(owner_url), autocommit=True) as conn:
+        cur = conn.execute(
+            "DELETE FROM idempotency_keys WHERE created_at < now() - interval '24 hours'"
+        )
+        return cur.rowcount
+
+
 def run_cli(argv: Sequence[str] | None = None, *, admin_url: str | None = None) -> int:
     parser = argparse.ArgumentParser(prog="gojeta.cli")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -112,6 +121,7 @@ def run_cli(argv: Sequence[str] | None = None, *, admin_url: str | None = None) 
     boot.add_argument("--slug", required=True)
     boot.add_argument("--kind", choices=["gojeta", "customer"], default="customer")
     boot.add_argument("--key-name", required=True)
+    sub.add_parser("purge-idempotency", help="delete idempotency keys older than 24 hours")
     args = parser.parse_args(argv)
 
     if args.command == "db-bootstrap":
@@ -122,6 +132,12 @@ def run_cli(argv: Sequence[str] | None = None, *, admin_url: str | None = None) 
             _require_env("GOJETA_APP_DB_PASSWORD"),
         )
         print("db-bootstrap: ok")
+    elif args.command == "purge-idempotency":
+        from gojeta.common.config import get_settings
+
+        print(
+            f"purge-idempotency: deleted {purge_idempotency(get_settings().migration_database_url)}"
+        )
     elif args.command == "bootstrap-org":
         return _bootstrap_org(args.name, args.slug, args.kind, args.key_name)
     return 0

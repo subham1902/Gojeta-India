@@ -126,6 +126,25 @@ def mint_org(settings_for_db: Any) -> MintOrg:
     return _mint
 
 
+class _AutoKeyClient(TestClient):
+    """TestClient that adds a fresh Idempotency-Key to `POST /v1/projects` when none is given."""
+
+    def request(self, method: str, url: Any, **kwargs: Any) -> Any:  # type: ignore[override]
+        if method.upper() == "POST" and str(url).split("?")[0] == "/v1/projects":
+            headers = dict(kwargs.get("headers") or {})
+            if not any(k.lower() == "idempotency-key" for k in headers):
+                headers["Idempotency-Key"] = f"auto-{uuid.uuid4().hex}"
+            kwargs["headers"] = headers
+        return super().request(method, url, **kwargs)
+
+
 @pytest.fixture
 def api(settings_for_db: Any) -> Iterator[TestClient]:
+    """Test client; project creates get a unique Idempotency-Key unless the test sets one."""
+    yield _AutoKeyClient(create_app())
+
+
+@pytest.fixture
+def bare_api(settings_for_db: Any) -> Iterator[TestClient]:
+    """Plain client that never adds headers (idempotency tests)."""
     yield TestClient(create_app())

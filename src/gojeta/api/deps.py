@@ -50,4 +50,9 @@ def get_tx(ctx: Annotated[RequestContext, Depends(get_context)]) -> Iterator[Con
         yield conn
 
 
+async def raw_body(request: Request) -> bytes:
+    """Raw request body (Starlette caches it, so the parsed body model still works)."""
+    return await request.body()
+
+
 Tx = Annotated[Connection, Depends(get_tx, scope="function")]
