@@ -1,28 +1,22 @@
 from typing import Any
-from uuid import uuid4
 
 import redis
 from fastapi import FastAPI, Response
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import SQLAlchemyError
 
+from gojeta.api.envelope import RequestIdMiddleware, envelope, register_error_handlers
+from gojeta.api.routes.api_keys import router as api_keys_router
+from gojeta.api.routes.audit_events import router as audit_events_router
+from gojeta.api.routes.organisations import router as organisations_router
+from gojeta.api.routes.projects import router as projects_router
 from gojeta.common.config import get_settings
 
-API_VERSION = "v1"
 
-app = FastAPI(title="Gojeta API", version="0.0.1", docs_url="/v1/docs", openapi_url="/v1/openapi.json")
-
-
-def _envelope(data: dict[str, Any]) -> dict[str, Any]:
-    return {"data": data, "meta": {"request_id": f"req_{uuid4().hex[:12]}", "api_version": API_VERSION}}
-
-
-@app.get("/v1/health/live")
 def live() -> dict[str, Any]:
-    return _envelope({"status": "ok"})
+    return envelope({"status": "ok"})
 
 
-@app.get("/v1/health/ready")
 def ready(response: Response) -> dict[str, Any]:
     s = get_settings()
     checks: dict[str, str] = {}
@@ -40,4 +34,22 @@ def ready(response: Response) -> dict[str, Any]:
     ok = all(v == "ok" for v in checks.values())
     if not ok:
         response.status_code = 503
-    return _envelope({"status": "ok" if ok else "degraded", "checks": checks})
+    return envelope({"status": "ok" if ok else "degraded", "checks": checks})
+
+
+def create_app() -> FastAPI:
+    application = FastAPI(
+        title="Gojeta API", version="0.0.1", docs_url="/v1/docs", openapi_url="/v1/openapi.json"
+    )
+    application.add_middleware(RequestIdMiddleware)
+    register_error_handlers(application)
+    application.add_api_route("/v1/health/live", live, methods=["GET"])
+    application.add_api_route("/v1/health/ready", ready, methods=["GET"])
+    application.include_router(organisations_router)
+    application.include_router(projects_router)
+    application.include_router(api_keys_router)
+    application.include_router(audit_events_router)
+    return application
+
+
+app = create_app()

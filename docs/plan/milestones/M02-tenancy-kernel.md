@@ -82,27 +82,33 @@ Note: `gojeta.control_plane.*` may import `gojeta.common`. `gojeta.api` may impo
     - `settings_for_db` (function): points the env vars at the test DB and clears caches.
   - If no Postgres is reachable, DB tests skip **unless** env `GOJETA_REQUIRE_DB=1` (set in CI), in which case they fail.
 
-- [ ] **Step 1: Write the failing test** `tests/integration/test_db_roles.py`
+- [x] **Step 1: Write the failing test** `tests/integration/test_db_roles.py`
 
 ```python
 def test_app_role_cannot_bypass_rls(migrated_db):
     with psycopg.connect(migrated_db.admin_url) as c:
-        row = c.execute("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname='gojeta_app'").fetchone()
+        row = c.execute(
+            "SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname='gojeta_app'"
+        ).fetchone()
     assert row == (False, False)
+
 
 def test_app_role_owns_no_tables(migrated_db):
     with psycopg.connect(migrated_db.admin_url) as c:
-        n = c.execute("SELECT count(*) FROM pg_tables WHERE schemaname='public' AND tableowner='gojeta_app'").fetchone()[0]
+        n = c.execute(
+            "SELECT count(*) FROM pg_tables WHERE schemaname='public' AND tableowner='gojeta_app'"
+        ).fetchone()[0]
     assert n == 0
+
 
 def test_db_bootstrap_is_idempotent(migrated_db):
     run_cli(["db-bootstrap"], admin_url=migrated_db.admin_url)  # second run
     run_cli(["db-bootstrap"], admin_url=migrated_db.admin_url)  # third run: no error
 ```
-- [ ] **Step 2: Run** `GOJETA_REQUIRE_DB=1 pytest tests/integration/test_db_roles.py -v`. Expected: FAIL (fixtures or CLI missing).
-- [ ] **Step 3: Implement** the settings, `cli.py` (argparse subcommands), `db.py` and fixtures. `tenant_transaction` opens `engine.begin()`, executes `SELECT set_config('app.org_id', :org, true)`, then yields the connection. Alembic `env.py` uses `migration_database_url`. Compose adds env defaults; CI sets `DATABASE_ADMIN_URL=postgresql+psycopg://gojeta:ci-only@localhost:5432/gojeta` and runs `python -m gojeta.cli db-bootstrap` before Alembic.
-- [ ] **Step 4: Run** `GOJETA_REQUIRE_DB=1 pytest -v`. Expected: PASS (including the existing health tests).
-- [ ] **Step 5: Commit** `git commit -m "M2.1: settings, DB roles bootstrap, test DB fixtures"`
+- [x] **Step 2: Run** `GOJETA_REQUIRE_DB=1 pytest tests/integration/test_db_roles.py -v`. Expected: FAIL (fixtures or CLI missing).
+- [x] **Step 3: Implement** the settings, `cli.py` (argparse subcommands), `db.py` and fixtures. `tenant_transaction` opens `engine.begin()`, executes `SELECT set_config('app.org_id', :org, true)`, then yields the connection. Alembic `env.py` uses `migration_database_url`. Compose adds env defaults; CI sets `DATABASE_ADMIN_URL=postgresql+psycopg://gojeta:ci-only@localhost:5432/gojeta` and runs `python -m gojeta.cli db-bootstrap` before Alembic.
+- [x] **Step 4: Run** `GOJETA_REQUIRE_DB=1 pytest -v`. Expected: PASS (including the existing health tests).
+- [x] **Step 5: Commit** `git commit -m "M2.1: settings, DB roles bootstrap, test DB fixtures"`
 
 ### Task 2: IDs, error model, envelope, request IDs
 
@@ -119,36 +125,50 @@ def test_db_bootstrap_is_idempotent(migrated_db):
   - `RequestIdMiddleware`
   - `register_error_handlers(app: FastAPI) -> None`, mapping `ApiError`, `RequestValidationError` → 422 `VALIDATION_FAILED` (details = the list of `{loc, msg}` without input values), `StarletteHTTPException` 404 → `NOT_FOUND`, 405 → `BAD_REQUEST`, and any other exception → 500 `INTERNAL_ERROR` with a generic message.
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
 
 ```python
 def test_new_id_format_and_order():
     a, b = new_id("prj"), new_id("prj")
     assert re.fullmatch(r"prj_[0-9A-HJKMNP-TV-Z]{26}", a)
-    assert a[4:14] <= b[4:14]   # 10-char time component never goes backwards
-    with pytest.raises(ValueError): new_id("PRJ")
+    assert a[4:14] <= b[4:14]  # 10-char time component never goes backwards
+    with pytest.raises(ValueError):
+        new_id("PRJ")
+
 
 def test_unknown_route_is_enveloped_404(client):
     r = client.get("/v1/nope")
     assert r.status_code == 404 and r.json()["error"]["code"] == "NOT_FOUND"
     assert r.json()["meta"]["request_id"] == r.headers["X-Request-Id"]
 
+
 def test_valid_incoming_request_id_is_echoed(client):
-    assert client.get("/v1/health/live", headers={"X-Request-Id": "abcDEF_12345"}).headers["X-Request-Id"] == "abcDEF_12345"
+    assert (
+        client.get("/v1/health/live", headers={"X-Request-Id": "abcDEF_12345"}).headers[
+            "X-Request-Id"
+        ]
+        == "abcDEF_12345"
+    )
+
 
 def test_invalid_incoming_request_id_is_replaced(client):
     rid = client.get("/v1/health/live", headers={"X-Request-Id": "bad id!"}).headers["X-Request-Id"]
     assert rid.startswith("req_")
 
+
 def test_unhandled_exception_is_generic_500(client_with_boom_route):
     r = client_with_boom_route.get("/v1/boom")
-    assert r.status_code == 500 and r.json()["error"] == {"code": "INTERNAL_ERROR", "message": "Internal error.", "details": {}}
+    assert r.status_code == 500 and r.json()["error"] == {
+        "code": "INTERNAL_ERROR",
+        "message": "Internal error.",
+        "details": {},
+    }
     assert "Traceback" not in r.text and "secret-in-exception" not in r.text
 ```
-- [ ] **Step 2: Run** `pytest tests/unit -v`. Expected: FAIL (imports missing).
-- [ ] **Step 3: Implement.** Generate the ULID with 48-bit ms time + 80 random bits from `secrets`, Crockford-encoded. The middleware sets the contextvar and the response header. The `client_with_boom_route` fixture adds a route raising `RuntimeError("secret-in-exception")` to a `create_app()` instance with `raise_server_exceptions=False`.
-- [ ] **Step 4: Run** `pytest -v && mypy && ruff check . && lint-imports`. Expected: PASS.
-- [ ] **Step 5: Commit** `git commit -m "M2.2: ids, error model, envelope, request ids"`
+- [x] **Step 2: Run** `pytest tests/unit -v`. Expected: FAIL (imports missing).
+- [x] **Step 3: Implement.** Generate the ULID with 48-bit ms time + 80 random bits from `secrets`, Crockford-encoded. The middleware sets the contextvar and the response header. The `client_with_boom_route` fixture adds a route raising `RuntimeError("secret-in-exception")` to a `create_app()` instance with `raise_server_exceptions=False`.
+- [x] **Step 4: Run** `pytest -v && mypy && ruff check . && lint-imports`. Expected: PASS.
+- [x] **Step 5: Commit** `git commit -m "M2.2: ids, error model, envelope, request ids"`
 
 ### Task 3: Migration 0002 (tenancy tables, RLS, audit immutability, key lookup)
 
@@ -164,26 +184,35 @@ def test_unhandled_exception_is_generic_500(client_with_boom_route):
   - `auth_lookup_api_key(p_prefix TEXT) RETURNS TABLE(key_id TEXT, organisation_id TEXT, secret_hash TEXT, scopes TEXT[], expires_at TIMESTAMPTZ, revoked_at TIMESTAMPTZ)`, `SECURITY DEFINER`, `SET search_path = public`, owned by `gojeta_owner`, `GRANT EXECUTE … TO gojeta_app`
   - downgrade drops everything in reverse order
 
-- [ ] **Step 1: Write failing tests** (all run as `gojeta_app` through `tenant_transaction`):
+- [x] **Step 1: Write failing tests** (all run as `gojeta_app` through `tenant_transaction`):
 
 ```python
-def test_no_context_sees_nothing(seeded):      # seeded: org A and org B, each with one project
+def test_no_context_sees_nothing(seeded):  # seeded: org A and org B, each with one project
     with app_engine().begin() as c:
         assert c.execute(text("SELECT count(*) FROM projects")).scalar() == 0
+
 
 def test_org_a_cannot_see_org_b(seeded):
     with tenant_transaction(seeded.org_a) as c:
         ids = {r[0] for r in c.execute(text("SELECT id FROM projects"))}
     assert ids == {seeded.project_a}
 
+
 def test_with_check_blocks_cross_tenant_insert(seeded):
     with pytest.raises(DBAPIError), tenant_transaction(seeded.org_a) as c:
-        c.execute(text("INSERT INTO projects (id, organisation_id, name, engagement_type, status) "
-                       "VALUES ('prj_X', :b, 'x', 'red_team', 'active')"), {"b": seeded.org_b})
+        c.execute(
+            text(
+                "INSERT INTO projects (id, organisation_id, name, engagement_type, status) "
+                "VALUES ('prj_X', :b, 'x', 'red_team', 'active')"
+            ),
+            {"b": seeded.org_b},
+        )
+
 
 def test_audit_events_append_only(seeded):
     with pytest.raises(DBAPIError), tenant_transaction(seeded.org_a) as c:
         c.execute(text("UPDATE audit_events SET action='x'"))
+
 
 def test_rls_enabled_and_forced_on_every_tenant_table(migrated_db):
     rows = admin_query("""SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity FROM pg_class c
@@ -191,20 +220,25 @@ def test_rls_enabled_and_forced_on_every_tenant_table(migrated_db):
         WHERE c.relkind='r' AND k.table_schema='public'""")
     assert rows and all(r[1] and r[2] for r in rows), rows
 
-def test_pool_context_does_not_leak(seeded):   # engine with pool_size=1, max_overflow=0
-    with tenant_transaction(seeded.org_a): pass
-    with app_engine().begin() as c:              # same physical connection, new transaction
+
+def test_pool_context_does_not_leak(seeded):  # engine with pool_size=1, max_overflow=0
+    with tenant_transaction(seeded.org_a):
+        pass
+    with app_engine().begin() as c:  # same physical connection, new transaction
         assert c.execute(text("SELECT current_setting('app.org_id', true)")).scalar() in (None, "")
+
 
 def test_lookup_function_is_only_bypass(seeded):
     with app_engine().begin() as c:
-        rows = c.execute(text("SELECT organisation_id FROM auth_lookup_api_key(:p)"), {"p": seeded.key_a_prefix}).all()
+        rows = c.execute(
+            text("SELECT organisation_id FROM auth_lookup_api_key(:p)"), {"p": seeded.key_a_prefix}
+        ).all()
     assert [r[0] for r in rows] == [seeded.org_a]
 ```
-- [ ] **Step 2: Run** `GOJETA_REQUIRE_DB=1 pytest tests/tenant_isolation -v`. Expected: FAIL (tables missing).
-- [ ] **Step 3: Implement the migration** with `op.create_table` plus `op.execute` for the RLS, trigger, function and grants. The `seeded` fixture inserts orgs, projects and one API key through `system_transaction()` as owner (use the owner URL for seeding).
-- [ ] **Step 4: Run** `GOJETA_REQUIRE_DB=1 pytest -v && alembic downgrade base && alembic upgrade head`. Expected: PASS, and the round trip succeeds.
-- [ ] **Step 5: Commit** `git commit -m "M2.3: tenancy tables with forced RLS, append-only audit, key lookup function"`
+- [x] **Step 2: Run** `GOJETA_REQUIRE_DB=1 pytest tests/tenant_isolation -v`. Expected: FAIL (tables missing).
+- [x] **Step 3: Implement the migration** with `op.create_table` plus `op.execute` for the RLS, trigger, function and grants. The `seeded` fixture inserts orgs, projects and one API key through `system_transaction()` as owner (use the owner URL for seeding).
+- [x] **Step 4: Run** `GOJETA_REQUIRE_DB=1 pytest -v && alembic downgrade base && alembic upgrade head`. Expected: PASS, and the round trip succeeds.
+- [x] **Step 5: Commit** `git commit -m "M2.3: tenancy tables with forced RLS, append-only audit, key lookup function"`
 
 ### Task 4: Audit service
 
@@ -217,11 +251,11 @@ def test_lookup_function_is_only_bypass(seeded):
   - `record_audit(conn: Connection, ctx: RequestContext, *, action: str, resource_type: str, resource_id: str | None, outcome: Literal["success","denied","error"] = "success", details: Mapping[str, Any] | None = None) -> str` (returns the `aud_` ID). `action` must match `^[a-z_]+\.[a-z_]+$`, else `ValueError`.
   - `list_audit_events(conn, *, page: PageParams, resource_type: str | None, resource_id: str | None, action: str | None, since: datetime | None) -> Page[AuditEventOut]` (`PageParams` and `Page` are defined in Task 6; implement this listing function in Task 6)
 
-- [ ] **Step 1: Write the failing test**: `record_audit` inserts a row visible in the same tenant transaction; an invalid action raises `ValueError`; `details` containing a key named `secret`, `password`, `api_key` or `token` is stored with the value `"[REDACTED]"`.
-- [ ] **Step 2: Run** it. Expected: FAIL.
-- [ ] **Step 3: Implement** `record_audit` with the redaction of sensitive keys at any nesting depth.
-- [ ] **Step 4: Run** it. Expected: PASS.
-- [ ] **Step 5: Commit** `git commit -m "M2.4: audit service"`
+- [x] **Step 1: Write the failing test**: `record_audit` inserts a row visible in the same tenant transaction; an invalid action raises `ValueError`; `details` containing a key named `secret`, `password`, `api_key` or `token` is stored with the value `"[REDACTED]"`.
+- [x] **Step 2: Run** it. Expected: FAIL.
+- [x] **Step 3: Implement** `record_audit` with the redaction of sensitive keys at any nesting depth.
+- [x] **Step 4: Run** it. Expected: PASS.
+- [x] **Step 5: Commit** `git commit -m "M2.4: audit service"`
 
 ### Task 5: API keys (generation, verification, auth dependency, bootstrap CLI)
 
@@ -241,7 +275,7 @@ def test_lookup_function_is_only_bypass(seeded):
   - `last_used_at` is updated at most once per 60 s per key.
   - CLI: `python -m gojeta.cli bootstrap-org --name NAME --slug SLUG --kind gojeta|customer --key-name NAME` prints JSON `{"organisation_id", "api_key"}` once, with all scopes except `admin:killswitch` (included only for `--kind gojeta`).
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
 
 ```python
 def test_key_format():
@@ -264,10 +298,10 @@ def test_missing_scope_is_403(api, seeded_readonly_key):
     assert r.status_code == 403 and r.json()["error"]["code"] == "INSUFFICIENT_SCOPE"
 def test_key_secret_never_logged(api, seeded, caplog): # full key absent from caplog.text after any request
 ```
-- [ ] **Step 2: Run** `GOJETA_REQUIRE_DB=1 pytest tests/unit/test_api_key_format.py tests/security/test_api_key_auth.py -v`. Expected: FAIL.
-- [ ] **Step 3: Implement.** Use `secrets.token_bytes(32)` with base64url and no padding. Lookup: `system_transaction()` → `auth_lookup_api_key(prefix)` → verify → expiry/revocation checks → `RequestContext`. A failed verify against a known prefix writes an audit event `api_key.auth_failed` (outcome `denied`) in that org.
-- [ ] **Step 4: Run** the full suite. Expected: PASS.
-- [ ] **Step 5: Commit** `git commit -m "M2.5: API key auth, scopes, bootstrap CLI"`
+- [x] **Step 2: Run** `GOJETA_REQUIRE_DB=1 pytest tests/unit/test_api_key_format.py tests/security/test_api_key_auth.py -v`. Expected: FAIL.
+- [x] **Step 3: Implement.** Use `secrets.token_bytes(32)` with base64url and no padding. Lookup: `system_transaction()` → `auth_lookup_api_key(prefix)` → verify → expiry/revocation checks → `RequestContext`. A failed verify against a known prefix writes an audit event `api_key.auth_failed` (outcome `denied`) in that org.
+- [x] **Step 4: Run** the full suite. Expected: PASS.
+- [x] **Step 5: Commit** `git commit -m "M2.5: API key auth, scopes, bootstrap CLI"`
 
 ### Task 6: Pagination and Projects API
 
@@ -282,14 +316,14 @@ def test_key_secret_never_logged(api, seeded, caplog): # full key absent from ca
   - `ProjectUpdate`: all of the above optional, plus `status`. `ends_on < starts_on` gives 422.
   - Routes: `POST /v1/projects` (201, scope `projects:write`, idempotent — wire in Task 7; until then accept and ignore the header), `GET /v1/projects`, `GET /v1/projects/{project_id}`, `PATCH /v1/projects/{project_id}`, `GET /v1/organisations/current`. Every write calls `record_audit` (`project.created`, `project.updated`) in the same transaction.
 
-- [ ] **Step 1: Write failing tests**: create → get → patch → list round trip; 120 projects with `limit=50` give pages of 50/50/20, no duplicates, and the last `next_cursor` is null; `limit=201` gives 422; a garbage cursor gives 400.
+- [x] **Step 1: Write failing tests**: create → get → patch → list round trip; 120 projects with `limit=50` give pages of 50/50/20, no duplicates, and the last `next_cursor` is null; `limit=201` gives 422; a garbage cursor gives 400.
   - `test_body_organisation_id_is_ignored`: a POST including `organisation_id` gives 422 (`extra="forbid"`).
   - `test_cross_tenant_get_patch_is_404`: org A's key, org B's project ID, GET and PATCH both 404 with the identical body to a non-existent ID.
   - `test_audit_failure_rolls_back_project_create`: monkeypatch `record_audit` to raise; the POST returns 500 and the project count is unchanged.
-- [ ] **Step 2: Run** them. Expected: FAIL.
-- [ ] **Step 3: Implement** the services with SQLAlchemy Core queries. The keyset condition is `(created_at, id) < (:c, :i)`.
-- [ ] **Step 4: Run** the full suite. Expected: PASS.
-- [ ] **Step 5: Commit** `git commit -m "M2.6: pagination, projects and organisation endpoints"`
+- [x] **Step 2: Run** them. Expected: FAIL.
+- [x] **Step 3: Implement** the services with SQLAlchemy Core queries. The keyset condition is `(created_at, id) < (:c, :i)`.
+- [x] **Step 4: Run** the full suite. Expected: PASS.
+- [x] **Step 5: Commit** `git commit -m "M2.6: pagination, projects and organisation endpoints"`
 
 ### Task 7: Idempotency
 
@@ -310,16 +344,16 @@ def test_key_secret_never_logged(api, seeded, caplog): # full key absent from ca
     - After the handler succeeds, the status and body are stored. If the handler raises, the placeholder is deleted.
   - Rows older than 24 h are ignored (treated as absent) and cleaned by a CLI command `python -m gojeta.cli purge-idempotency`.
 
-- [ ] **Step 1: Write failing tests**:
+- [x] **Step 1: Write failing tests**:
   - same key and body twice: same status and body, one project row
   - same key, different body: 409 `IDEMPOTENCY_KEY_REUSED`
   - missing header: 400
   - `test_concurrent_same_idempotency_key_creates_one`: two threads POST at once (the handler sleeps 0.2 s via monkeypatch); exactly one project row; responses are `{201, 201}` or `{201, 409 CONFLICT}`
   - keys are scoped per org: the same key in orgs A and B creates two projects
-- [ ] **Step 2: Run** them. Expected: FAIL.
-- [ ] **Step 3: Implement** it and apply it to `POST /v1/projects`.
-- [ ] **Step 4: Run** the full suite. Expected: PASS.
-- [ ] **Step 5: Commit** `git commit -m "M2.7: idempotency keys"`
+- [x] **Step 2: Run** them. Expected: FAIL.
+- [x] **Step 3: Implement** it and apply it to `POST /v1/projects`.
+- [x] **Step 4: Run** the full suite. Expected: PASS.
+- [x] **Step 5: Commit** `git commit -m "M2.7: idempotency keys"`
 
 ### Task 8: API key and audit-event endpoints
 
@@ -333,15 +367,15 @@ def test_key_secret_never_logged(api, seeded, caplog): # full key absent from ca
   - `POST /v1/api-keys/{key_id}/revoke`: sets `revoked_at`, audit `api_key.revoked`. Revoking twice returns 409 `INVALID_STATE_TRANSITION`. A key cannot revoke itself (409 `CONFLICT`), which prevents lock-out.
   - `GET /v1/audit-events` (scope `audit:read`): filters `resource_type`, `resource_id`, `action`, `since`; paginated.
 
-- [ ] **Step 1: Write failing tests**:
+- [x] **Step 1: Write failing tests**:
   - a created key works immediately; after revoke it gets 401
   - the list never contains the strings `secret_hash` or `gjk_` beyond the prefix
   - a new key cannot be granted scopes the caller doesn't have (403 `INSUFFICIENT_SCOPE`)
   - audit events list shows `project.created` and `api_key.created`, filters work, and the list is cross-tenant isolated
-- [ ] **Step 2: Run** them. Expected: FAIL.
-- [ ] **Step 3: Implement** the endpoints.
-- [ ] **Step 4: Run** the full suite. Expected: PASS.
-- [ ] **Step 5: Commit** `git commit -m "M2.8: api key management and audit event endpoints"`
+- [x] **Step 2: Run** them. Expected: FAIL.
+- [x] **Step 3: Implement** the endpoints.
+- [x] **Step 4: Run** the full suite. Expected: PASS.
+- [x] **Step 5: Commit** `git commit -m "M2.8: api key management and audit event endpoints"`
 
 ### Task 9: OpenAPI export, docs, status
 
@@ -352,20 +386,31 @@ def test_key_secret_never_logged(api, seeded, caplog): # full key absent from ca
 **Interfaces:**
 - Produces: `python -m gojeta.cli export-openapi [--out PATH]` writes deterministic JSON (`sort_keys=True, indent=2`).
 
-- [ ] **Step 1: Write the failing test**: the generated OpenAPI equals the committed `docs/api/openapi.json`, and it contains every M2 path. A mismatch message says "run `python -m gojeta.cli export-openapi`".
-- [ ] **Step 2: Run** it. Expected: FAIL.
-- [ ] **Step 3: Implement** the export and commit the generated file. Add a README section "Bootstrapping a dev org" (CLI usage) and an "API" section linking `/v1/docs`. Update STATUS (M2 done, test counts).
-- [ ] **Step 4: Run** all quality gates (ROADMAP §1.9). Expected: all PASS. Paste the counts into the PR description.
-- [ ] **Step 5: Commit** `git commit -m "M2.9: openapi export and drift test, docs"` and open the PR "M2: Tenancy kernel".
+- [x] **Step 1: Write the failing test**: the generated OpenAPI equals the committed `docs/api/openapi.json`, and it contains every M2 path. A mismatch message says "run `python -m gojeta.cli export-openapi`".
+- [x] **Step 2: Run** it. Expected: FAIL.
+- [x] **Step 3: Implement** the export and commit the generated file. Add a README section "Bootstrapping a dev org" (CLI usage) and an "API" section linking `/v1/docs`. Update STATUS (M2 done, test counts).
+- [x] **Step 4: Run** all quality gates (ROADMAP §1.9). Expected: all PASS. Paste the counts into the PR description.
+- [x] **Step 5: Commit** `git commit -m "M2.9: openapi export and drift test, docs"` and open the PR "M2: Tenancy kernel".
 
 ---
 
 ## Exit checklist (ROADMAP M2)
-- [ ] Cross-tenant read, list and modify gives 404 or absence (Tasks 3, 6)
-- [ ] Audit is append-only for `gojeta_app` (Task 3)
-- [ ] No-context queries return zero rows (Task 3)
-- [ ] RLS coverage test is green (Task 3)
-- [ ] Revoked or expired key gets 401; missing scope gets 403 (Task 5)
-- [ ] Idempotency replay, reuse and concurrency (Task 7)
-- [ ] Migrations go up, down and up (Task 3)
-- [ ] OpenAPI lists every endpoint (Task 9)
+- [x] Cross-tenant read, list and modify gives 404 or absence (Tasks 3, 6)
+- [x] Audit is append-only for `gojeta_app` (Task 3)
+- [x] No-context queries return zero rows (Task 3)
+- [x] RLS coverage test is green (Task 3)
+- [x] Revoked or expired key gets 401; missing scope gets 403 (Task 5)
+- [x] Idempotency replay, reuse and concurrency (Task 7)
+- [x] Migrations go up, down and up (Task 3)
+- [x] OpenAPI lists every endpoint (Task 9)
+
+## Deviations from the plan (controller rulings)
+- R15: `run_idempotent` was replaced by `claim` / `complete` / `release` plus an `Idem` dependency, so the claim happens before the request transaction.
+- R5: `GET /v1/audit-events` paginates by `occurred_at` (not `created_at`).
+- R16: replaying an API-key creation returns `api_key: null`; the key is shown once.
+- R14: migration 0003 adds owner purge policies so `purge-idempotency` can delete expired rows.
+- R21: migration 0004 (`kernel_hardening`) revokes UPDATE/DELETE on `organisations` from `gojeta_app` (column-level UPDATE on name, policy, updated_at only) so a tenant cannot rewrite `kind`.
+- R22: revoking a key requires the target's scopes to be a subset of the caller's (403 INSUFFICIENT_SCOPE); order: 404, self 409, already revoked 409, subset 403.
+- R23: revoked/expired keys audit `api_key.auth_failed` (reason), and 403 INSUFFICIENT_SCOPE audits `authz.denied`, each in its own committed transaction.
+- R24: minor hardening in 0004 and code: `api_keys` list index, `alembic_version` revoked from the app role, `hide_parameters=True`, `complete()` guards on claim ownership, `create_api_key` requires `grantor_scopes`, db-bootstrap revokes CREATE on public from PUBLIC.
+- Task 9: no PR is opened by the implementer; the controller opens it after the whole-branch review.

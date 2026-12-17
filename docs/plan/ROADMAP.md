@@ -205,12 +205,13 @@ Shipped in PR #1:
 `gojeta.connectors.base.contract` (Pydantic models + `typing.Protocol`):
 ```python
 class AssuranceConnector(Protocol):
-    connector_type: ClassVar[str]        # e.g. "llm.openai_compatible"
-    version: ClassVar[str]               # semver of the implementation
+    connector_type: ClassVar[str]  # e.g. "llm.openai_compatible"
+    version: ClassVar[str]  # semver of the implementation
     family: ClassVar[ConnectorFamily]
     config_model: ClassVar[type[BaseModel]]
     required_permissions: ClassVar[list[str]]
     limitations: ClassVar[list[str]]
+
     async def validate_connection(self, ctx: ConnectorContext) -> ValidationResult: ...
     async def discover_capabilities(self, ctx: ConnectorContext) -> CapabilitySet: ...
     async def get_system_metadata(self, ctx: ConnectorContext) -> SystemMetadata: ...
@@ -277,23 +278,40 @@ class AssuranceConnector(Protocol):
 
 **Job protocol** (`gojeta.execution.job_protocol`; specified here once and reused by the runner in M13):
 ```python
-class JobEnvelope(BaseModel):          # canonical JSON, signed
-    job_id: str; job_type: Literal["connector.validate", "connector.health", "test.execute"]
-    organisation_id: str; project_id: str
-    authorisation_id: str; authorisation_sha256: str     # hash of the authorisation's canonical JSON
-    connector: ConnectorRef                 # type, version, config (non-secret)
-    credential_grant: CredentialGrant | None # AES-GCM ciphertext, encrypted to the worker's job key, single use
-    payload: dict[str, Any]                  # job-type specific (test case ref, trials, component id…)
-    limits: JobLimits                        # see G-ADR-018
+class JobEnvelope(BaseModel):  # canonical JSON, signed
+    job_id: str
+    job_type: Literal["connector.validate", "connector.health", "test.execute"]
+    organisation_id: str
+    project_id: str
+    authorisation_id: str
+    authorisation_sha256: str  # hash of the authorisation's canonical JSON
+    connector: ConnectorRef  # type, version, config (non-secret)
+    credential_grant: (
+        CredentialGrant | None
+    )  # AES-GCM ciphertext, encrypted to the worker's job key, single use
+    payload: dict[str, Any]  # job-type specific (test case ref, trials, component id…)
+    limits: JobLimits  # see G-ADR-018
     evidence_uploads: list[PresignedUpload]  # empty until M7
-    issued_at: datetime; expires_at: datetime  # expiry ≤ 30 min after issue (test jobs: ≤ 6 h)
-    nonce: str                               # 128-bit random, base64url
+    issued_at: datetime
+    expires_at: datetime  # expiry ≤ 30 min after issue (test jobs: ≤ 6 h)
+    nonce: str  # 128-bit random, base64url
+
+
 class SignedJob(BaseModel):
-    envelope: JobEnvelope; key_id: str; signature: str  # Ed25519 over canonical JSON (sorted keys, no spaces, UTF-8)
+    envelope: JobEnvelope
+    key_id: str
+    signature: str  # Ed25519 over canonical JSON (sorted keys, no spaces, UTF-8)
+
+
 class JobResult(BaseModel):
-    job_id: str; status: Literal["completed", "failed", "cancelled"]
-    error_code: str | None; result: dict[str, Any]; runner_identity: str; runner_version: str
-    started_at: datetime; finished_at: datetime
+    job_id: str
+    status: Literal["completed", "failed", "cancelled"]
+    error_code: str | None
+    result: dict[str, Any]
+    runner_identity: str
+    runner_version: str
+    started_at: datetime
+    finished_at: datetime
 ```
 - **The worker rejects** a job with:
   - a bad signature or unknown `key_id`
