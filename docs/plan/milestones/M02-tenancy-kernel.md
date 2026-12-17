@@ -87,13 +87,19 @@ Note: `gojeta.control_plane.*` may import `gojeta.common`. `gojeta.api` may impo
 ```python
 def test_app_role_cannot_bypass_rls(migrated_db):
     with psycopg.connect(migrated_db.admin_url) as c:
-        row = c.execute("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname='gojeta_app'").fetchone()
+        row = c.execute(
+            "SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname='gojeta_app'"
+        ).fetchone()
     assert row == (False, False)
+
 
 def test_app_role_owns_no_tables(migrated_db):
     with psycopg.connect(migrated_db.admin_url) as c:
-        n = c.execute("SELECT count(*) FROM pg_tables WHERE schemaname='public' AND tableowner='gojeta_app'").fetchone()[0]
+        n = c.execute(
+            "SELECT count(*) FROM pg_tables WHERE schemaname='public' AND tableowner='gojeta_app'"
+        ).fetchone()[0]
     assert n == 0
+
 
 def test_db_bootstrap_is_idempotent(migrated_db):
     run_cli(["db-bootstrap"], admin_url=migrated_db.admin_url)  # second run
@@ -125,24 +131,38 @@ def test_db_bootstrap_is_idempotent(migrated_db):
 def test_new_id_format_and_order():
     a, b = new_id("prj"), new_id("prj")
     assert re.fullmatch(r"prj_[0-9A-HJKMNP-TV-Z]{26}", a)
-    assert a[4:14] <= b[4:14]   # 10-char time component never goes backwards
-    with pytest.raises(ValueError): new_id("PRJ")
+    assert a[4:14] <= b[4:14]  # 10-char time component never goes backwards
+    with pytest.raises(ValueError):
+        new_id("PRJ")
+
 
 def test_unknown_route_is_enveloped_404(client):
     r = client.get("/v1/nope")
     assert r.status_code == 404 and r.json()["error"]["code"] == "NOT_FOUND"
     assert r.json()["meta"]["request_id"] == r.headers["X-Request-Id"]
 
+
 def test_valid_incoming_request_id_is_echoed(client):
-    assert client.get("/v1/health/live", headers={"X-Request-Id": "abcDEF_12345"}).headers["X-Request-Id"] == "abcDEF_12345"
+    assert (
+        client.get("/v1/health/live", headers={"X-Request-Id": "abcDEF_12345"}).headers[
+            "X-Request-Id"
+        ]
+        == "abcDEF_12345"
+    )
+
 
 def test_invalid_incoming_request_id_is_replaced(client):
     rid = client.get("/v1/health/live", headers={"X-Request-Id": "bad id!"}).headers["X-Request-Id"]
     assert rid.startswith("req_")
 
+
 def test_unhandled_exception_is_generic_500(client_with_boom_route):
     r = client_with_boom_route.get("/v1/boom")
-    assert r.status_code == 500 and r.json()["error"] == {"code": "INTERNAL_ERROR", "message": "Internal error.", "details": {}}
+    assert r.status_code == 500 and r.json()["error"] == {
+        "code": "INTERNAL_ERROR",
+        "message": "Internal error.",
+        "details": {},
+    }
     assert "Traceback" not in r.text and "secret-in-exception" not in r.text
 ```
 - [ ] **Step 2: Run** `pytest tests/unit -v`. Expected: FAIL (imports missing).
@@ -167,23 +187,32 @@ def test_unhandled_exception_is_generic_500(client_with_boom_route):
 - [ ] **Step 1: Write failing tests** (all run as `gojeta_app` through `tenant_transaction`):
 
 ```python
-def test_no_context_sees_nothing(seeded):      # seeded: org A and org B, each with one project
+def test_no_context_sees_nothing(seeded):  # seeded: org A and org B, each with one project
     with app_engine().begin() as c:
         assert c.execute(text("SELECT count(*) FROM projects")).scalar() == 0
+
 
 def test_org_a_cannot_see_org_b(seeded):
     with tenant_transaction(seeded.org_a) as c:
         ids = {r[0] for r in c.execute(text("SELECT id FROM projects"))}
     assert ids == {seeded.project_a}
 
+
 def test_with_check_blocks_cross_tenant_insert(seeded):
     with pytest.raises(DBAPIError), tenant_transaction(seeded.org_a) as c:
-        c.execute(text("INSERT INTO projects (id, organisation_id, name, engagement_type, status) "
-                       "VALUES ('prj_X', :b, 'x', 'red_team', 'active')"), {"b": seeded.org_b})
+        c.execute(
+            text(
+                "INSERT INTO projects (id, organisation_id, name, engagement_type, status) "
+                "VALUES ('prj_X', :b, 'x', 'red_team', 'active')"
+            ),
+            {"b": seeded.org_b},
+        )
+
 
 def test_audit_events_append_only(seeded):
     with pytest.raises(DBAPIError), tenant_transaction(seeded.org_a) as c:
         c.execute(text("UPDATE audit_events SET action='x'"))
+
 
 def test_rls_enabled_and_forced_on_every_tenant_table(migrated_db):
     rows = admin_query("""SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity FROM pg_class c
@@ -191,14 +220,19 @@ def test_rls_enabled_and_forced_on_every_tenant_table(migrated_db):
         WHERE c.relkind='r' AND k.table_schema='public'""")
     assert rows and all(r[1] and r[2] for r in rows), rows
 
-def test_pool_context_does_not_leak(seeded):   # engine with pool_size=1, max_overflow=0
-    with tenant_transaction(seeded.org_a): pass
-    with app_engine().begin() as c:              # same physical connection, new transaction
+
+def test_pool_context_does_not_leak(seeded):  # engine with pool_size=1, max_overflow=0
+    with tenant_transaction(seeded.org_a):
+        pass
+    with app_engine().begin() as c:  # same physical connection, new transaction
         assert c.execute(text("SELECT current_setting('app.org_id', true)")).scalar() in (None, "")
+
 
 def test_lookup_function_is_only_bypass(seeded):
     with app_engine().begin() as c:
-        rows = c.execute(text("SELECT organisation_id FROM auth_lookup_api_key(:p)"), {"p": seeded.key_a_prefix}).all()
+        rows = c.execute(
+            text("SELECT organisation_id FROM auth_lookup_api_key(:p)"), {"p": seeded.key_a_prefix}
+        ).all()
     assert [r[0] for r in rows] == [seeded.org_a]
 ```
 - [ ] **Step 2: Run** `GOJETA_REQUIRE_DB=1 pytest tests/tenant_isolation -v`. Expected: FAIL (tables missing).
