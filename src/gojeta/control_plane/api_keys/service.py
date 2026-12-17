@@ -3,14 +3,16 @@
 import ipaddress
 import logging
 from datetime import UTC, datetime
+from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import Connection, text
 from sqlalchemy.exc import IntegrityError
 
 from gojeta.common.config import get_settings
 from gojeta.common.errors import ApiError, ErrorCode
 from gojeta.common.ids import new_id
+from gojeta.common.pagination import Page, decode_cursor, encode_cursor
 from gojeta.control_plane.api_keys.keys import (
     ALL_SCOPES,
     KILLSWITCH_SCOPE,
@@ -46,6 +48,32 @@ _COLUMNS = (
 )
 
 
+class ApiKeyCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=200)
+    scopes: list[str] = Field(max_length=100)
+    expires_at: datetime | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v: str) -> str:
+        if "\x00" in v:
+            raise ValueError("name must not contain NUL characters")
+        return v
+
+    @field_validator("expires_at")
+    @classmethod
+    def _expiry(cls, v: datetime | None) -> datetime | None:
+        if v is None:
+            return None
+        if v.tzinfo is None:
+            raise ValueError("expires_at must include a timezone offset")
+        if v <= datetime.now(UTC):
+            raise ValueError("expires_at must be in the future")
+        return v
+
+
 def _pepper() -> bytes:
     return get_settings().api_key_pepper.get_secret_value().encode()
 
@@ -61,8 +89,11 @@ def create_api_key(
     name: str,
     scopes: list[str],
     expires_at: datetime | None = None,
+    grantor_scopes: frozenset[str] | None = None,
 ) -> tuple[ApiKeyOut, str]:
     """Create a key in `ctx.organisation_id` (the caller's transaction must be scoped to it).
+
+    With `grantor_scopes` (the calling key's scopes) the new key may only receive a subset.
 
     Returns the stored record and the full key, which is shown to the caller exactly once.
     """
@@ -71,6 +102,14 @@ def create_api_key(
     unknown = sorted(set(scopes) - ALL_SCOPES)
     if unknown:
         raise ApiError(ErrorCode.VALIDATION_FAILED, "Unknown scope.", {"unknown_scopes": unknown})
+    if grantor_scopes is not None:
+        missing = sorted(set(scopes) - grantor_scopes)
+        if missing:
+            raise ApiError(
+                ErrorCode.INSUFFICIENT_SCOPE,
+                "Cannot grant scopes the calling key does not have.",
+                {"missing_scopes": missing},
+            )
     if KILLSWITCH_SCOPE in scopes:
         kind = conn.execute(
             text("SELECT kind FROM organisations WHERE id = :o"), {"o": ctx.organisation_id}
@@ -109,7 +148,7 @@ def create_api_key(
         record_audit(
             conn,
             ctx,
-            action="api_key.create",
+            action="api_key.created",
             resource_type="api_key",
             resource_id=key_id,
             details={"name": name, "scopes": sorted(set(scopes)), "prefix": generated.prefix},
@@ -118,18 +157,45 @@ def create_api_key(
     raise ApiError(ErrorCode.INTERNAL_ERROR, "Could not allocate a key prefix.")
 
 
+def list_api_keys(
+    conn: Connection, ctx: RequestContext, *, limit: int, cursor: str | None
+) -> Page[ApiKeyOut]:
+    sql = f"SELECT {_COLUMNS} FROM api_keys WHERE organisation_id = :org"
+    params: dict[str, Any] = {"org": ctx.organisation_id, "n": limit + 1}
+    if cursor is not None:
+        c_at, c_id = decode_cursor(cursor)
+        sql += " AND (created_at, id) < (CAST(:c AS timestamptz), :i)"
+        params |= {"c": c_at, "i": c_id}
+    sql += " ORDER BY created_at DESC, id DESC LIMIT :n"
+    rows = [ApiKeyOut(**r._mapping) for r in conn.execute(text(sql), params)]
+    items = rows[:limit]
+    next_cursor = encode_cursor(items[-1].created_at, items[-1].id) if len(rows) > limit else None
+    return Page(items=items, next_cursor=next_cursor)
+
+
 def revoke_api_key(conn: Connection, ctx: RequestContext, key_id: str) -> ApiKeyOut:
+    """Revoke a key of the caller's organisation. A key cannot revoke itself (lock-out)."""
+    if key_id == ctx.actor_id:
+        raise ApiError(ErrorCode.CONFLICT, "A key cannot revoke itself.")
     row = conn.execute(
         text(
-            "UPDATE api_keys SET revoked_at = COALESCE(revoked_at, now()) WHERE id = :id"
-            f" RETURNING {_COLUMNS}"
+            f"SELECT {_COLUMNS} FROM api_keys WHERE id = :id AND organisation_id = :org FOR UPDATE"
         ),
-        {"id": key_id},
+        {"id": key_id, "org": ctx.organisation_id},
     ).first()
     if row is None:
         raise ApiError(ErrorCode.NOT_FOUND, "Resource not found.")
-    record_audit(conn, ctx, action="api_key.revoke", resource_type="api_key", resource_id=key_id)
-    return ApiKeyOut(**row._mapping)
+    if row.revoked_at is not None:
+        raise ApiError(ErrorCode.INVALID_STATE_TRANSITION, "API key is already revoked.")
+    updated = conn.execute(
+        text(
+            "UPDATE api_keys SET revoked_at = now() WHERE id = :id AND organisation_id = :org"
+            f" RETURNING {_COLUMNS}"
+        ),
+        {"id": key_id, "org": ctx.organisation_id},
+    ).one()
+    record_audit(conn, ctx, action="api_key.revoked", resource_type="api_key", resource_id=key_id)
+    return ApiKeyOut(**updated._mapping)
 
 
 def authenticate(
@@ -233,9 +299,11 @@ def touch_last_used(org_id: str, key_id: str) -> None:
 
 __all__ = [
     "ALL_SCOPES",
+    "ApiKeyCreate",
     "ApiKeyOut",
     "authenticate",
     "create_api_key",
+    "list_api_keys",
     "normalise_ip",
     "revoke_api_key",
     "touch_last_used",

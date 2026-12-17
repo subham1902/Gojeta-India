@@ -47,11 +47,16 @@ def run_once(
     conn: Connection,
     claimed: Claim,
     handler: Callable[[], tuple[int, dict[str, Any]]],
+    store: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
 ) -> dict[str, Any] | JSONResponse:
-    """Replay the stored response, or run `handler`, store its result and return its body."""
+    """Replay the stored response, or run `handler`, store its result and return its body.
+
+    `store` transforms only what is persisted for later replays (e.g. to drop a one-time
+    secret); the first response is returned untransformed.
+    """
     if claimed.replay is not None:
         status, body = claimed.replay
         return JSONResponse(body, status_code=status, headers={"Idempotent-Replayed": "true"})
     status, body = handler()
-    complete(conn, claimed, status, body)
+    complete(conn, claimed, status, store(body) if store else body)
     return body
