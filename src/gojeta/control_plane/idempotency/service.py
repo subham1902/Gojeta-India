@@ -7,10 +7,10 @@ through the request connection, atomically with the business write.
 
 import hashlib
 import json
-from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import Connection, text
+from sqlalchemy import Connection, Engine, text
 
 from gojeta.common.errors import ApiError, ErrorCode
 from gojeta.control_plane.context import RequestContext
@@ -28,9 +28,8 @@ def request_hash(method: str, path: str, body: bytes) -> str:
     return h.hexdigest()
 
 
-def _claim(conn: Connection, org_id: str, key: str, digest: str) -> tuple[str, Any]:
+def _claim(engine: Engine | None, org_id: str, key: str, digest: str) -> tuple[str, Any]:
     """Return ("owned", None), ("replay", (status, body)) or raise. Runs in its own transactions."""
-    engine = conn.engine
     for _ in range(_CLAIM_ATTEMPTS):
         with tenant_transaction(org_id, engine=engine) as c:
             inserted = c.execute(
@@ -78,8 +77,8 @@ def _claim(conn: Connection, org_id: str, key: str, digest: str) -> tuple[str, A
     raise ApiError(ErrorCode.CONFLICT, "A request with this Idempotency-Key is in progress.")
 
 
-def _release(conn: Connection, org_id: str, key: str, digest: str) -> None:
-    with tenant_transaction(org_id, engine=conn.engine) as c:
+def _release(engine: Engine | None, org_id: str, key: str, digest: str) -> None:
+    with tenant_transaction(org_id, engine=engine) as c:
         c.execute(
             text(
                 "DELETE FROM idempotency_keys WHERE organisation_id = :o AND key = :k"
@@ -89,19 +88,33 @@ def _release(conn: Connection, org_id: str, key: str, digest: str) -> None:
         )
 
 
-def run_idempotent(
-    conn: Connection,
+@dataclass(frozen=True)
+class Claim:
+    """Outcome of `claim`: either a stored response to replay, or ownership of the key."""
+
+    org_id: str
+    key: str
+    digest: str
+    replay: tuple[int, dict[str, Any]] | None = None
+
+    @property
+    def owned(self) -> bool:
+        return self.replay is None
+
+
+def claim(
+    engine: Engine | None,
     ctx: RequestContext,
     *,
     key: str | None,
     method: str,
     path: str,
     body: bytes,
-    handler: Callable[[], tuple[int, dict[str, Any]]],
-) -> tuple[int, dict[str, Any]]:
-    """Run `handler` at most once per (organisation, key); replay its stored response otherwise.
+) -> Claim:
+    """Claim (organisation, key) in its own committed transaction.
 
-    A replayed response carries the current request id in `meta.request_id`.
+    Must run before the request transaction checks out its connection (never hold two pooled
+    connections at once). A replayed response carries the current request id.
     """
     if not key:
         raise ApiError(
@@ -117,22 +130,27 @@ def run_idempotent(
         )
     org_id = ctx.organisation_id
     digest = request_hash(method, path, body)
-    state, stored = _claim(conn, org_id, key, digest)
+    state, stored = _claim(engine, org_id, key, digest)
     if state == "replay":
         status, stored_body = stored
         replayed: dict[str, Any] = dict(stored_body)
         replayed["meta"] = {**replayed.get("meta", {}), "request_id": ctx.request_id}
-        return int(status), replayed
-    try:
-        status, response = handler()
-    except BaseException:
-        _release(conn, org_id, key, digest)
-        raise
+        return Claim(org_id, key, digest, (int(status), replayed))
+    return Claim(org_id, key, digest)
+
+
+def complete(conn: Connection, claimed: Claim, status: int, response: dict[str, Any]) -> None:
+    """Store the response through the request connection (atomic with the business write)."""
     conn.execute(
         text(
             "UPDATE idempotency_keys SET response_status = :s, response_body = CAST(:b AS jsonb)"
             " WHERE organisation_id = :o AND key = :k"
         ),
-        {"s": status, "b": json.dumps(response), "o": org_id, "k": key},
+        {"s": status, "b": json.dumps(response), "o": claimed.org_id, "k": claimed.key},
     )
-    return status, response
+
+
+def release(engine: Engine | None, claimed: Claim) -> None:
+    """Delete our placeholder (own committed transaction); no-op for replays."""
+    if claimed.owned:
+        _release(engine, claimed.org_id, claimed.key, claimed.digest)

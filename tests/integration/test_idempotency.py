@@ -186,3 +186,25 @@ def test_purge_idempotency_removes_only_expired(
     assert int(capsys.readouterr().out.strip().split()[-1]) >= 1
     left = owner_sql(settings_for_db.owner_url, o.org_id, "SELECT key FROM idempotency_keys")
     assert [r[0] for r in left] == ["purge-new"]
+
+
+def test_single_connection_pool_does_not_deadlock(
+    mint_org: MintOrg, settings_for_db: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The claim must not hold a second pooled connection while Tx holds one (R15)."""
+    from sqlalchemy import create_engine
+
+    from gojeta.control_plane import db
+
+    o = mint_org(scopes=RW)
+    tiny = create_engine(settings_for_db.app_url, pool_size=1, max_overflow=0, pool_timeout=2)
+    monkeypatch.setattr(db, "app_engine", lambda: tiny)
+    try:
+        with TestClient(create_app()) as client:
+            first = _post(client, o.key, BODY, "key-pool-1")
+            again = _post(client, o.key, BODY, "key-pool-1")
+    finally:
+        tiny.dispose()
+    assert first.status_code == 201
+    assert again.status_code == 201 and again.headers["Idempotent-Replayed"] == "true"
+    assert again.json()["data"] == first.json()["data"]

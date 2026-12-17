@@ -6,6 +6,7 @@ from fastapi.routing import APIRoute
 
 from gojeta.api.app import create_app
 from gojeta.api.deps import get_tx
+from gojeta.api.idempotency import get_claim
 
 
 def _walk(dep: Dependant) -> Iterator[Dependant]:
@@ -33,3 +34,17 @@ def test_every_get_tx_dependency_is_function_scoped() -> None:
                     f"{route.path} uses get_tx without scope='function'; use `conn: Tx`"
                 )
     assert seen >= 4  # organisations/current + the projects routes
+
+
+def test_idempotency_dependency_precedes_tx() -> None:
+    """The claim must commit before Tx checks out a connection (one pooled connection at a time)."""
+    seen = 0
+    for route in _api_routes(create_app().routes):
+        calls = [d.call for d in route.dependant.dependencies]
+        if get_claim in calls:
+            seen += 1
+            assert get_tx in calls, f"{route.path}: idempotent route without Tx"
+            assert calls.index(get_claim) < calls.index(get_tx), (
+                f"{route.path}: list the idempotency dependency before Tx"
+            )
+    assert seen >= 1
