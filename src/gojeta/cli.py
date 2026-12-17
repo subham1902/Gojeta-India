@@ -4,6 +4,7 @@ import argparse
 import os
 import sys
 from collections.abc import Sequence
+from typing import Literal
 
 import psycopg
 from psycopg import sql
@@ -64,10 +65,53 @@ def db_bootstrap(admin_url: str, owner_password: str, app_password: str) -> None
             cur.execute(sql.SQL(stmt).format(db=db, owner=owner, app=app))
 
 
+def _bootstrap_org(name: str, slug: str, kind: str, key_name: str) -> int:
+    """Create an org plus a key with all scopes (killswitch only for kind=gojeta).
+
+    Prints exactly one JSON object on stdout; the key is shown once and never logged.
+    """
+    import json
+
+    from gojeta.common.errors import ApiError
+    from gojeta.common.ids import new_id
+    from gojeta.control_plane.api_keys.keys import ALL_SCOPES, KILLSWITCH_SCOPE
+    from gojeta.control_plane.api_keys.service import create_api_key
+    from gojeta.control_plane.context import RequestContext
+    from gojeta.control_plane.db import tenant_transaction
+    from gojeta.control_plane.organisations.service import insert_organisation
+
+    org_kind: Literal["gojeta", "customer"] = "gojeta" if kind == "gojeta" else "customer"
+    scopes = sorted(ALL_SCOPES if org_kind == "gojeta" else ALL_SCOPES - {KILLSWITCH_SCOPE})
+    org_id = new_id("org")
+    ctx = RequestContext(
+        organisation_id=org_id,
+        actor_type="system",
+        actor_id="cli:bootstrap-org",
+        scopes=frozenset(),
+        request_id=new_id("aud").replace("aud_", "req_")[:16].lower(),
+        ip=None,
+        user_agent=None,
+    )
+    try:
+        with tenant_transaction(org_id) as conn:
+            insert_organisation(conn, org_id, name=name, slug=slug, kind=org_kind)
+            _, full_key = create_api_key(conn, ctx, name=key_name, scopes=scopes, expires_at=None)
+    except ApiError as e:
+        print(f"bootstrap-org failed: {e.message}", file=sys.stderr)
+        return 1
+    print(json.dumps({"organisation_id": org_id, "api_key": full_key}))
+    return 0
+
+
 def run_cli(argv: Sequence[str] | None = None, *, admin_url: str | None = None) -> int:
     parser = argparse.ArgumentParser(prog="gojeta.cli")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("db-bootstrap", help="create DB roles and grants (needs DATABASE_ADMIN_URL)")
+    boot = sub.add_parser("bootstrap-org", help="create an organisation and its first API key")
+    boot.add_argument("--name", required=True)
+    boot.add_argument("--slug", required=True)
+    boot.add_argument("--kind", choices=["gojeta", "customer"], default="customer")
+    boot.add_argument("--key-name", required=True)
     args = parser.parse_args(argv)
 
     if args.command == "db-bootstrap":
@@ -78,6 +122,8 @@ def run_cli(argv: Sequence[str] | None = None, *, admin_url: str | None = None) 
             _require_env("GOJETA_APP_DB_PASSWORD"),
         )
         print("db-bootstrap: ok")
+    elif args.command == "bootstrap-org":
+        return _bootstrap_org(args.name, args.slug, args.kind, args.key_name)
     return 0
 
 

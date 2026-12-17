@@ -1,0 +1,46 @@
+"""FastAPI dependencies: authentication, scope checks and the per-request transaction."""
+
+from collections.abc import Callable, Iterator
+from typing import Annotated
+
+from fastapi import Depends, Request
+from sqlalchemy import Connection
+
+from gojeta.api.envelope import current_request_id
+from gojeta.common.errors import ApiError, ErrorCode
+from gojeta.control_plane.api_keys.service import authenticate, normalise_ip, touch_last_used
+from gojeta.control_plane.context import RequestContext
+from gojeta.control_plane.db import tenant_transaction
+
+_MAX_UA = 512
+
+
+def get_context(request: Request) -> RequestContext:
+    """Authenticate the request (Bearer API key only)."""
+    user_agent = request.headers.get("user-agent")
+    return authenticate(
+        request.headers.get("authorization"),
+        request_id=current_request_id(),
+        ip=normalise_ip(request.client.host if request.client else None),
+        user_agent=user_agent[:_MAX_UA] if user_agent else None,
+    )
+
+
+def require_scopes(*scopes: str) -> Callable[..., RequestContext]:
+    def dependency(ctx: Annotated[RequestContext, Depends(get_context)]) -> RequestContext:
+        if not set(scopes) <= ctx.scopes:
+            raise ApiError(
+                ErrorCode.INSUFFICIENT_SCOPE,
+                "Insufficient scope.",
+                {"required": list(scopes)},
+            )
+        return ctx
+
+    return dependency
+
+
+def get_tx(ctx: Annotated[RequestContext, Depends(get_context)]) -> Iterator[Connection]:
+    """One tenant transaction per request: commit on success, roll back on any exception."""
+    with tenant_transaction(ctx.organisation_id) as conn:
+        touch_last_used(conn, ctx.actor_id)
+        yield conn

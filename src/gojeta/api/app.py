@@ -6,6 +6,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from gojeta.api.envelope import RequestIdMiddleware, envelope, register_error_handlers
+from gojeta.api.routes.organisations import router as organisations_router
 from gojeta.common.config import get_settings
 
 
@@ -34,11 +35,14 @@ def ready(response: Response) -> dict[str, Any]:
 
 
 def create_app() -> FastAPI:
-    application = FastAPI(title="Gojeta API", version="0.0.1", docs_url="/v1/docs", openapi_url="/v1/openapi.json")
+    application = FastAPI(
+        title="Gojeta API", version="0.0.1", docs_url="/v1/docs", openapi_url="/v1/openapi.json"
+    )
     application.add_middleware(RequestIdMiddleware)
     register_error_handlers(application)
     application.add_api_route("/v1/health/live", live, methods=["GET"])
     application.add_api_route("/v1/health/ready", ready, methods=["GET"])
+    application.include_router(organisations_router)
     return application
 
 

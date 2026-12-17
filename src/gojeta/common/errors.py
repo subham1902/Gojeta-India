@@ -48,7 +48,9 @@ ERROR_STATUS: dict[ErrorCode, int] = {
 
 
 class ApiError(Exception):
-    def __init__(self, code: ErrorCode, message: str, details: dict[str, Any] | None = None) -> None:
+    def __init__(
+        self, code: ErrorCode, message: str, details: dict[str, Any] | None = None
+    ) -> None:
         super().__init__(message)
         self.code = code
         self.message = message

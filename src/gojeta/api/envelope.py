@@ -38,20 +38,23 @@ def envelope(data: Any, *, next_cursor: str | None = None) -> dict[str, Any]:
     return {"data": data, "meta": meta}
 
 
-def error_body(code: ErrorCode, message: str, details: dict[str, Any] | None = None) -> dict[str, Any]:
+def error_body(
+    code: ErrorCode, message: str, details: dict[str, Any] | None = None
+) -> dict[str, Any]:
     return {
         "error": {"code": code.value, "message": message, "details": details or {}},
         "meta": {"request_id": current_request_id()},
     }
 
 
-def _error_response(status: int, code: ErrorCode, message: str, details: dict[str, Any] | None = None) -> JSONResponse:
+def _error_response(
+    status: int, code: ErrorCode, message: str, details: dict[str, Any] | None = None
+) -> JSONResponse:
     return JSONResponse(
         status_code=status,
         content=error_body(code, message, details),
         headers={REQUEST_ID_HEADER: current_request_id()},
     )
-
 
 
 class RequestIdMiddleware:
@@ -78,7 +81,9 @@ class RequestIdMiddleware:
             nonlocal started
             if message["type"] == "http.response.start":
                 started = True
-                headers = [(k, v) for k, v in message.get("headers", []) if k.lower() != b"x-request-id"]
+                headers = [
+                    (k, v) for k, v in message.get("headers", []) if k.lower() != b"x-request-id"
+                ]
                 headers.append((b"x-request-id", rid.encode("latin-1")))
                 message = {**message, "headers": headers}
             await send(message)
@@ -119,7 +124,9 @@ def register_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(RequestValidationError)
     async def _validation(request: Request, exc: RequestValidationError) -> JSONResponse:
         errors = [{"loc": list(e["loc"]), "msg": str(e["msg"])} for e in exc.errors()]
-        return _error_response(422, ErrorCode.VALIDATION_FAILED, "Request validation failed.", {"errors": errors})
+        return _error_response(
+            422, ErrorCode.VALIDATION_FAILED, "Request validation failed.", {"errors": errors}
+        )
 
     @app.exception_handler(StarletteHTTPException)
     async def _http(request: Request, exc: StarletteHTTPException) -> JSONResponse:
@@ -127,7 +134,11 @@ def register_error_handlers(app: FastAPI) -> None:
         code = _HTTP_CODES.get(status)
         if code is None:
             code = ErrorCode.INTERNAL_ERROR if status >= 500 else ErrorCode.BAD_REQUEST
-        message = "Internal error." if status >= 500 else _HTTP_MESSAGES.get(status, "Request could not be processed.")
+        message = (
+            "Internal error."
+            if status >= 500
+            else _HTTP_MESSAGES.get(status, "Request could not be processed.")
+        )
         response = _error_response(status, code, message)
         if exc.headers:
             for k, v in exc.headers.items():
