@@ -1,0 +1,55 @@
+from typing import Any
+
+import redis
+from fastapi import FastAPI, Response
+from sqlalchemy import create_engine, text
+from sqlalchemy.exc import SQLAlchemyError
+
+from gojeta.api.envelope import RequestIdMiddleware, envelope, register_error_handlers
+from gojeta.api.routes.api_keys import router as api_keys_router
+from gojeta.api.routes.audit_events import router as audit_events_router
+from gojeta.api.routes.organisations import router as organisations_router
+from gojeta.api.routes.projects import router as projects_router
+from gojeta.common.config import get_settings
+
+
+def live() -> dict[str, Any]:
+    return envelope({"status": "ok"})
+
+
+def ready(response: Response) -> dict[str, Any]:
+    s = get_settings()
+    checks: dict[str, str] = {}
+    try:
+        with create_engine(s.database_url, connect_args={"connect_timeout": 2}).connect() as c:
+            c.execute(text("SELECT 1"))
+        checks["postgres"] = "ok"
+    except SQLAlchemyError:
+        checks["postgres"] = "unavailable"
+    try:
+        redis.Redis.from_url(s.redis_url, socket_connect_timeout=2).ping()
+        checks["redis"] = "ok"
+    except redis.RedisError:
+        checks["redis"] = "unavailable"
+    ok = all(v == "ok" for v in checks.values())
+    if not ok:
+        response.status_code = 503
+    return envelope({"status": "ok" if ok else "degraded", "checks": checks})
+
+
+def create_app() -> FastAPI:
+    application = FastAPI(
+        title="Gojeta API", version="0.0.1", docs_url="/v1/docs", openapi_url="/v1/openapi.json"
+    )
+    application.add_middleware(RequestIdMiddleware)
+    register_error_handlers(application)
+    application.add_api_route("/v1/health/live", live, methods=["GET"])
+    application.add_api_route("/v1/health/ready", ready, methods=["GET"])
+    application.include_router(organisations_router)
+    application.include_router(projects_router)
+    application.include_router(api_keys_router)
+    application.include_router(audit_events_router)
+    return application
+
+
+app = create_app()

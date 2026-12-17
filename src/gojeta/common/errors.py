@@ -1,0 +1,58 @@
+"""API error model. No web-framework imports here."""
+
+from enum import StrEnum
+from typing import Any
+
+
+class ErrorCode(StrEnum):
+    BAD_REQUEST = "BAD_REQUEST"
+    AUTHENTICATION_REQUIRED = "AUTHENTICATION_REQUIRED"
+    INSUFFICIENT_SCOPE = "INSUFFICIENT_SCOPE"
+    FORBIDDEN = "FORBIDDEN"
+    MFA_REQUIRED = "MFA_REQUIRED"
+    AUTHORISATION_REQUIRED = "AUTHORISATION_REQUIRED"
+    AUTHORISATION_EXPIRED = "AUTHORISATION_EXPIRED"
+    OUTSIDE_AUTHORISED_SCOPE = "OUTSIDE_AUTHORISED_SCOPE"
+    NOT_FOUND = "NOT_FOUND"
+    CONFLICT = "CONFLICT"
+    IDEMPOTENCY_KEY_REUSED = "IDEMPOTENCY_KEY_REUSED"
+    INVALID_STATE_TRANSITION = "INVALID_STATE_TRANSITION"
+    SYSTEM_CHANGED_SINCE_APPROVAL = "SYSTEM_CHANGED_SINCE_APPROVAL"
+    VALIDATION_FAILED = "VALIDATION_FAILED"
+    TARGET_NOT_ALLOWED = "TARGET_NOT_ALLOWED"
+    RATE_LIMITED = "RATE_LIMITED"
+    INTERNAL_ERROR = "INTERNAL_ERROR"
+    SERVICE_UNAVAILABLE = "SERVICE_UNAVAILABLE"
+
+
+ERROR_STATUS: dict[ErrorCode, int] = {
+    ErrorCode.BAD_REQUEST: 400,
+    ErrorCode.AUTHENTICATION_REQUIRED: 401,
+    ErrorCode.INSUFFICIENT_SCOPE: 403,
+    ErrorCode.FORBIDDEN: 403,
+    ErrorCode.MFA_REQUIRED: 403,
+    ErrorCode.AUTHORISATION_REQUIRED: 403,
+    ErrorCode.AUTHORISATION_EXPIRED: 403,
+    ErrorCode.OUTSIDE_AUTHORISED_SCOPE: 403,
+    ErrorCode.NOT_FOUND: 404,
+    ErrorCode.CONFLICT: 409,
+    ErrorCode.IDEMPOTENCY_KEY_REUSED: 409,
+    ErrorCode.INVALID_STATE_TRANSITION: 409,
+    ErrorCode.SYSTEM_CHANGED_SINCE_APPROVAL: 409,
+    ErrorCode.VALIDATION_FAILED: 422,
+    ErrorCode.TARGET_NOT_ALLOWED: 422,
+    ErrorCode.RATE_LIMITED: 429,
+    ErrorCode.INTERNAL_ERROR: 500,
+    ErrorCode.SERVICE_UNAVAILABLE: 503,
+}
+
+
+class ApiError(Exception):
+    def __init__(
+        self, code: ErrorCode, message: str, details: dict[str, Any] | None = None
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.details: dict[str, Any] = details or {}
+        self.status = ERROR_STATUS[code]

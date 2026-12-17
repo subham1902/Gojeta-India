@@ -1,0 +1,61 @@
+name: CI
+on:
+  push: {branches: [main]}
+  pull_request:
+permissions: {contents: read}
+jobs:
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - name: Scan full history for committed secrets
+        run: docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.21.2 git /repo --redact --verbose
+  api:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env: {POSTGRES_USER: gojeta, POSTGRES_PASSWORD: ci-only, POSTGRES_DB: gojeta}
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U gojeta" --health-interval 5s --health-timeout 3s --health-retries 10
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+    env:
+      DATABASE_ADMIN_URL: postgresql+psycopg://gojeta:ci-only@localhost:5432/gojeta
+      MIGRATION_DATABASE_URL: postgresql+psycopg://gojeta_owner:ci-owner-only@localhost:5432/gojeta
+      DATABASE_URL: postgresql+psycopg://gojeta_app:ci-app-only@localhost:5432/gojeta
+      GOJETA_OWNER_DB_PASSWORD: ci-owner-only
+      GOJETA_APP_DB_PASSWORD: ci-app-only
+      GOJETA_API_KEY_PEPPER: ci-pepper-not-a-secret
+      GOJETA_ENV: test
+      GOJETA_REQUIRE_DB: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13"}
+      - run: pip install -e ".[dev]"
+      - run: ruff check .
+      - run: mypy
+      - name: Module boundaries (G-ADR-020)
+        run: lint-imports
+      - run: pytest
+      - name: Migrations apply from empty DB and reverse
+        run: |
+          python -m gojeta.cli db-bootstrap
+          alembic upgrade head
+          alembic downgrade base
+          alembic upgrade head
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 22, cache: pnpm}
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter web lint
+      - run: pnpm --filter web typecheck
+      - run: pnpm --filter web build

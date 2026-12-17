@@ -1,0 +1,155 @@
+import os
+import uuid
+from collections.abc import Iterator
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import psycopg
+import pytest
+from alembic import command
+from alembic.config import Config
+from fastapi.testclient import TestClient
+from helpers import MintOrg, OrgWithKey, system_ctx
+from pydantic import ValidationError
+from sqlalchemy.engine import make_url
+
+from gojeta.api.app import create_app
+from gojeta.cli import run_cli
+from gojeta.common.config import get_settings
+from gojeta.common.ids import new_id
+from gojeta.control_plane.api_keys.keys import ALL_SCOPES
+from gojeta.control_plane.api_keys.service import create_api_key
+from gojeta.control_plane.db import app_engine, tenant_transaction
+from gojeta.control_plane.organisations.service import OrgKind, insert_organisation
+
+# Deterministic, non-secret values for tests (real values come from the environment).
+os.environ.setdefault("GOJETA_API_KEY_PEPPER", "test-pepper-not-a-secret")
+os.environ.setdefault("GOJETA_OWNER_DB_PASSWORD", "owner-local-only")
+os.environ.setdefault("GOJETA_APP_DB_PASSWORD", "app-local-only")
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+@dataclass(frozen=True)
+class TestDb:
+    __test__ = False
+    app_url: str
+    owner_url: str
+    admin_url: str
+    name: str
+
+
+def _dsn(url: str) -> str:
+    return make_url(url).set(drivername="postgresql").render_as_string(hide_password=False)
+
+
+def _unavailable(reason: str) -> None:
+    if os.environ.get("GOJETA_REQUIRE_DB") == "1":
+        pytest.fail(f"Postgres required (GOJETA_REQUIRE_DB=1) but unavailable: {reason}")
+    pytest.skip(f"Postgres unavailable: {reason}")
+
+
+@pytest.fixture(scope="session")
+def migrated_db() -> Iterator[TestDb]:
+    admin_base = os.environ.get("DATABASE_ADMIN_URL")
+    if not admin_base:
+        try:
+            admin_base = get_settings().database_admin_url
+        except ValidationError as e:  # unconfigured environment: no .env, no env vars
+            _unavailable(f"settings not configured ({e.error_count()} missing/invalid)")
+    if not admin_base:
+        _unavailable("DATABASE_ADMIN_URL not set")
+    assert admin_base is not None
+    name = f"gojeta_test_{uuid.uuid4().hex[:8]}"
+    try:
+        with psycopg.connect(_dsn(admin_base), autocommit=True, connect_timeout=3) as c:
+            c.execute(f'CREATE DATABASE "{name}"')
+    except psycopg.Error as e:
+        _unavailable(str(e).splitlines()[0] if str(e) else type(e).__name__)
+
+    base = make_url(admin_base)
+    admin_url = base.set(database=name).render_as_string(hide_password=False)
+    owner_url = base.set(
+        username="gojeta_owner", password=os.environ["GOJETA_OWNER_DB_PASSWORD"], database=name
+    ).render_as_string(hide_password=False)
+    app_url = base.set(
+        username="gojeta_app", password=os.environ["GOJETA_APP_DB_PASSWORD"], database=name
+    ).render_as_string(hide_password=False)
+    try:
+        run_cli(["db-bootstrap"], admin_url=admin_url)
+        cfg = Config(str(ROOT / "alembic.ini"))
+        cfg.set_main_option("script_location", str(ROOT / "infrastructure" / "migrations"))
+        cfg.attributes["url"] = owner_url
+        command.upgrade(cfg, "head")
+        yield TestDb(app_url=app_url, owner_url=owner_url, admin_url=admin_url, name=name)
+    finally:
+        with psycopg.connect(_dsn(admin_base), autocommit=True) as c:
+            c.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+
+
+@pytest.fixture
+def settings_for_db(migrated_db: TestDb, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestDb]:
+    """Point the process settings at the test database and reset cached settings/engines."""
+    monkeypatch.setenv("DATABASE_URL", migrated_db.app_url)
+    monkeypatch.setenv("MIGRATION_DATABASE_URL", migrated_db.owner_url)
+    monkeypatch.setenv("DATABASE_ADMIN_URL", migrated_db.admin_url)
+    get_settings.cache_clear()
+    app_engine.cache_clear()
+    yield migrated_db
+    app_engine().dispose()
+    get_settings.cache_clear()
+    app_engine.cache_clear()
+
+
+@pytest.fixture
+def mint_org(settings_for_db: Any) -> MintOrg:
+    """Factory: a fresh org (never deleted: audit rows are undeletable) plus one real key."""
+
+    def _mint(
+        kind: OrgKind = "customer",
+        scopes: list[str] | None = None,
+        expires_at: datetime | None = None,
+    ) -> OrgWithKey:
+        org_id = new_id("org")
+        with tenant_transaction(org_id) as conn:
+            insert_organisation(conn, org_id, name="n", slug=f"s-{org_id[4:].lower()}", kind=kind)
+            out, full = create_api_key(
+                conn,
+                system_ctx(org_id),
+                name="k",
+                scopes=scopes if scopes is not None else ["projects:read"],
+                expires_at=expires_at,
+                grantor_scopes=ALL_SCOPES,
+            )
+        return OrgWithKey(org_id, out.id, full)
+
+    return _mint
+
+
+_IDEMPOTENT_POSTS = {"/v1/projects", "/v1/api-keys"}
+
+
+class _AutoKeyClient(TestClient):
+    """TestClient that adds a fresh Idempotency-Key to idempotent POST creates when none is given."""
+
+    def request(self, method: str, url: Any, **kwargs: Any) -> Any:  # type: ignore[override]
+        if method.upper() == "POST" and str(url).split("?")[0] in _IDEMPOTENT_POSTS:
+            headers = dict(kwargs.get("headers") or {})
+            if not any(k.lower() == "idempotency-key" for k in headers):
+                headers["Idempotency-Key"] = f"auto-{uuid.uuid4().hex}"
+            kwargs["headers"] = headers
+        return super().request(method, url, **kwargs)
+
+
+@pytest.fixture
+def api(settings_for_db: Any) -> Iterator[TestClient]:
+    """Test client; project and api-key creates get a unique Idempotency-Key unless the test sets one."""
+    yield _AutoKeyClient(create_app())
+
+
+@pytest.fixture
+def bare_api(settings_for_db: Any) -> Iterator[TestClient]:
+    """Plain client that never adds headers (idempotency tests)."""
+    yield TestClient(create_app())
