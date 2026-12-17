@@ -95,7 +95,11 @@ def test_unhandled_exception_is_logged_with_request_id(
 def test_api_error_response(client: TestClient) -> None:
     r = client.get("/v1/api-error")
     assert r.status_code == 409
-    assert r.json()["error"] == {"code": "CONFLICT", "message": "Already there.", "details": {"k": "v"}}
+    assert r.json()["error"] == {
+        "code": "CONFLICT",
+        "message": "Already there.",
+        "details": {"k": "v"},
+    }
     assert r.headers["X-Request-Id"] == r.json()["meta"]["request_id"]
 
 
@@ -134,7 +138,11 @@ def test_invalid_incoming_request_id_is_replaced(client: TestClient, bad: str) -
 def test_unhandled_exception_is_generic_500(client: TestClient) -> None:
     r = client.get("/v1/boom", headers={"X-Request-Id": "boomreq_0001"})
     assert r.status_code == 500
-    assert r.json()["error"] == {"code": "INTERNAL_ERROR", "message": "Internal error.", "details": {}}
+    assert r.json()["error"] == {
+        "code": "INTERNAL_ERROR",
+        "message": "Internal error.",
+        "details": {},
+    }
     assert "Traceback" not in r.text and "secret-in-exception" not in r.text
     assert r.headers["X-Request-Id"] == "boomreq_0001"
     assert r.json()["meta"] == {"request_id": "boomreq_0001"}
