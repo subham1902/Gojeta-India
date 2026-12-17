@@ -40,7 +40,14 @@ def require_scopes(*scopes: str) -> Callable[..., RequestContext]:
 
 
 def get_tx(ctx: Annotated[RequestContext, Depends(get_context)]) -> Iterator[Connection]:
-    """One tenant transaction per request: commit on success, roll back on any exception."""
+    """One tenant transaction per request: commit on success, roll back on any exception.
+
+    Must be used through `Tx` (function-scoped) so the commit happens before the response is
+    sent; a request-scoped yield dependency would commit after the client already got a 2xx.
+    """
+    touch_last_used(ctx.organisation_id, ctx.actor_id)
     with tenant_transaction(ctx.organisation_id) as conn:
-        touch_last_used(conn, ctx.actor_id)
         yield conn
+
+
+Tx = Annotated[Connection, Depends(get_tx, scope="function")]

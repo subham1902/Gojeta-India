@@ -1,9 +1,10 @@
-from typing import Annotated, Any
+from datetime import datetime
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import Connection
+from pydantic import BaseModel
 
-from gojeta.api.deps import get_tx, require_scopes
+from gojeta.api.deps import Tx, require_scopes
 from gojeta.api.envelope import envelope
 from gojeta.common.errors import ApiError, ErrorCode
 from gojeta.control_plane.context import RequestContext
@@ -13,12 +14,20 @@ any_key = require_scopes()  # any authenticated key
 router = APIRouter(prefix="/v1/organisations", tags=["organisations"])
 
 
-@router.get("/current")
+class OrganisationCurrent(BaseModel):
+    id: str
+    name: str
+    slug: str
+    kind: Literal["gojeta", "customer"]
+    created_at: datetime
+
+
+@router.get("/current", response_model=None)
 def current_organisation(
     ctx: Annotated[RequestContext, Depends(any_key)],
-    conn: Annotated[Connection, Depends(get_tx)],
+    conn: Tx,
 ) -> dict[str, Any]:
     org = get_organisation(conn, ctx.organisation_id)
     if org is None:  # key outlived its organisation: indistinguishable from not found
         raise ApiError(ErrorCode.NOT_FOUND, "Resource not found.")
-    return envelope(org.model_dump(mode="json"))
+    return envelope(OrganisationCurrent(**org.model_dump()).model_dump(mode="json"))

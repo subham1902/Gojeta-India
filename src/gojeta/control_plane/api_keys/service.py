@@ -210,19 +210,25 @@ def normalise_ip(value: str | None) -> str | None:
         return None
 
 
-def touch_last_used(conn: Connection, key_id: str) -> None:
-    """Set last_used_at at most once per 60 s per key. Never raises."""
+def touch_last_used(org_id: str, key_id: str) -> None:
+    """Set last_used_at at most once per 60 s per key, in its own short committed transaction.
+
+    Separate from the request transaction so the row lock is never held across the request.
+    Never raises and never blocks (rows locked by another updater are skipped).
+    """
     try:
-        with conn.begin_nested():
+        with tenant_transaction(org_id) as conn:
             conn.execute(
                 text(
-                    "UPDATE api_keys SET last_used_at = now() WHERE id = :id AND"
+                    "UPDATE api_keys SET last_used_at = now() WHERE id = ("
+                    " SELECT id FROM api_keys WHERE id = :id AND"
                     " (last_used_at IS NULL OR last_used_at < now() - make_interval(secs => :s))"
+                    " FOR UPDATE SKIP LOCKED)"
                 ),
                 {"id": key_id, "s": LAST_USED_INTERVAL_SECONDS},
             )
     except Exception:  # noqa: BLE001 - a bookkeeping failure must never fail the request
-        logger.warning("Could not update api key last_used_at", exc_info=False)
+        logger.warning("Could not update api key last_used_at")
 
 
 __all__ = [

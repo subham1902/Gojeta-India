@@ -1,6 +1,9 @@
 import logging
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Annotated, Any
 
 import pytest
 from conftest import MintOrg, Seeded, auth, system_ctx
@@ -8,9 +11,10 @@ from fastapi import Depends
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 
+from gojeta.api import deps
 from gojeta.api.app import create_app
-from gojeta.api.deps import get_tx, require_scopes
-from gojeta.common.errors import ApiError
+from gojeta.api.deps import Tx, get_context, require_scopes
+from gojeta.common.errors import ApiError, ErrorCode
 from gojeta.control_plane.api_keys.service import create_api_key, revoke_api_key
 from gojeta.control_plane.context import RequestContext
 from gojeta.control_plane.db import tenant_transaction
@@ -50,7 +54,7 @@ def test_valid_key_authenticates_and_returns_own_org(api: TestClient, seeded: Se
     assert r.status_code == 200
     data = r.json()["data"]
     assert data["id"] == seeded.org_a and data["kind"] == "customer"
-    assert {"name", "slug", "created_at"} <= data.keys()
+    assert set(data) == {"id", "name", "slug", "kind", "created_at"}
     assert api.get(URL, headers=auth(seeded.key_b)).json()["data"]["id"] == seeded.org_b
 
 
@@ -162,25 +166,112 @@ def test_last_used_at_throttled_to_once_per_minute(
     assert _owner_sql(settings_for_db, seeded.org_a, sql, i=seeded.key_a_id)[0][0] > first
 
 
-def test_get_tx_commits_on_success_and_rolls_back_on_error(
+def _tx_app(settings_for_db: Any, monkeypatch: pytest.MonkeyPatch, fail_commit: bool = False):  # type: ignore[no-untyped-def]
+    app = create_app()
+
+    @app.post("/test-only/mark/{mode}")
+    def mark(
+        mode: str, conn: Tx, ctx: Annotated[RequestContext, Depends(get_context)]
+    ) -> dict[str, str]:
+        conn.execute(text("UPDATE organisations SET name = :n"), {"n": f"mark-{mode}"})
+        if mode == "conflict":
+            raise ApiError(ErrorCode.CONFLICT, "boom")
+        if mode == "crash":
+            raise RuntimeError("boom")
+        return {"ok": mode}
+
+    if fail_commit:
+        real = deps.tenant_transaction
+
+        @contextmanager
+        def failing(org_id: str, **kw: Any) -> Iterator[Any]:
+            with real(org_id, **kw) as conn:
+                yield conn
+                raise RuntimeError("commit failed")  # simulates a failure at the commit step
+
+        monkeypatch.setattr(deps, "tenant_transaction", failing)
+    return TestClient(app, raise_server_exceptions=False)
+
+
+def _name(settings_for_db: Any, org: Any) -> str:
+    return str(_owner_sql(settings_for_db, org.org_id, "SELECT name FROM organisations")[0][0])
+
+
+def test_get_tx_commits_on_success(
+    settings_for_db: Any, mint_org: MintOrg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org = mint_org()
+    client = _tx_app(settings_for_db, monkeypatch)
+    assert client.post("/test-only/mark/ok", headers=auth(org.key)).status_code == 200
+    assert _name(settings_for_db, org) == "mark-ok"
+
+
+def test_failed_commit_returns_500_not_200(
+    settings_for_db: Any, mint_org: MintOrg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org = mint_org()
+    client = _tx_app(settings_for_db, monkeypatch, fail_commit=True)
+    r = client.post("/test-only/mark/ok", headers=auth(org.key))
+    assert r.status_code == 500 and r.json()["error"]["code"] == "INTERNAL_ERROR"
+    assert _name(settings_for_db, org) == "n"
+
+
+def test_api_error_rolls_back_and_returns_409(
+    settings_for_db: Any, mint_org: MintOrg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org = mint_org()
+    client = _tx_app(settings_for_db, monkeypatch)
+    r = client.post("/test-only/mark/conflict", headers=auth(org.key))
+    assert r.status_code == 409 and r.json()["error"]["code"] == "CONFLICT"
+    assert _name(settings_for_db, org) == "n"
+
+
+def test_unexpected_error_rolls_back_and_returns_500(
+    settings_for_db: Any, mint_org: MintOrg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org = mint_org()
+    client = _tx_app(settings_for_db, monkeypatch)
+    r = client.post("/test-only/mark/crash", headers=auth(org.key))
+    assert r.status_code == 500 and r.json()["error"]["code"] == "INTERNAL_ERROR"
+    assert _name(settings_for_db, org) == "n"
+
+
+def test_touch_does_not_hold_row_lock_during_request(
     settings_for_db: Any, mint_org: MintOrg
 ) -> None:
     app = create_app()
     org = mint_org()
+    inside, release = threading.Event(), threading.Event()
 
-    @app.post("/test-only/mark/{ok}")
-    def mark(ok: int, conn: Any = Depends(get_tx)) -> dict[str, int]:  # noqa: B008
-        conn.execute(text("UPDATE organisations SET name = :n"), {"n": f"mark-{ok}"})
-        if not ok:
-            raise ApiError.__new__(ApiError)  # forces an unhandled error path
-        return {"ok": ok}
+    @app.get("/test-only/slow")
+    def slow(conn: Tx) -> dict[str, str]:
+        inside.set()
+        release.wait(10)
+        return {"ok": "1"}
 
-    client = TestClient(app, raise_server_exceptions=False)
-    assert client.post("/test-only/mark/1", headers=auth(org.key)).status_code == 200
-    name = "SELECT name FROM organisations WHERE id = :i"
-    assert _owner_sql(settings_for_db, org.org_id, name, i=org.org_id)[0][0] == "mark-1"
-    assert client.post("/test-only/mark/0", headers=auth(org.key)).status_code == 500
-    assert _owner_sql(settings_for_db, org.org_id, name, i=org.org_id)[0][0] == "mark-1"
+    client = TestClient(app)
+    result: dict[str, int] = {}
+    t = threading.Thread(
+        target=lambda: result.update(
+            s=client.get("/test-only/slow", headers=auth(org.key)).status_code
+        )
+    )
+    t.start()
+    try:
+        assert inside.wait(10)
+        engine = create_engine(settings_for_db.owner_url)
+        with engine.begin() as c:
+            c.execute(text("SELECT set_config('app.org_id', :o, true)"), {"o": org.org_id})
+            c.execute(text("SET LOCAL lock_timeout = '1s'"))
+            got = c.execute(
+                text("SELECT id FROM api_keys WHERE id = :i FOR UPDATE NOWAIT"), {"i": org.key_id}
+            ).all()
+            assert len(got) == 1
+        engine.dispose()
+    finally:
+        release.set()
+        t.join(10)
+    assert result["s"] == 200
 
 
 def test_unknown_scope_rejected(mint_org: MintOrg) -> None:
