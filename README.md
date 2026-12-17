@@ -33,11 +33,12 @@ tests/               unit, integration, contract, security, tenant_isolation, en
 
 ## Local setup
 ```bash
-cp .env.example .env                    # set a local password
+cp .env.example .env                    # set local passwords (DB admin, owner, app, API key pepper)
 docker compose up -d                    # postgres + redis
 python -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev]"
-alembic upgrade head
+python -m gojeta.cli db-bootstrap       # create gojeta_owner / gojeta_app roles (uses DATABASE_ADMIN_URL)
+alembic upgrade head                    # runs as gojeta_owner (MIGRATION_DATABASE_URL)
 uvicorn gojeta.api.app:app --reload     # http://localhost:8000/v1/health/ready, docs at /v1/docs
 pnpm install && pnpm --filter web dev   # http://localhost:3000
 ```

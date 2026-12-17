@@ -24,7 +24,14 @@ jobs:
         image: redis:7
         ports: ["6379:6379"]
     env:
-      POSTGRES_PASSWORD: ci-only
+      DATABASE_ADMIN_URL: postgresql+psycopg://gojeta:ci-only@localhost:5432/gojeta
+      MIGRATION_DATABASE_URL: postgresql+psycopg://gojeta_owner:ci-owner-only@localhost:5432/gojeta
+      DATABASE_URL: postgresql+psycopg://gojeta_app:ci-app-only@localhost:5432/gojeta
+      GOJETA_OWNER_DB_PASSWORD: ci-owner-only
+      GOJETA_APP_DB_PASSWORD: ci-app-only
+      GOJETA_API_KEY_PEPPER: ci-pepper-not-a-secret
+      GOJETA_ENV: test
+      GOJETA_REQUIRE_DB: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -37,6 +44,7 @@ jobs:
       - run: pytest
       - name: Migrations apply from empty DB and reverse
         run: |
+          python -m gojeta.cli db-bootstrap
           alembic upgrade head
           alembic downgrade base
           alembic upgrade head
