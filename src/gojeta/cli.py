@@ -51,6 +51,7 @@ def db_bootstrap(admin_url: str, owner_password: str, app_password: str) -> None
         statements = [
             "GRANT CONNECT ON DATABASE {db} TO {owner}, {app}",
             "ALTER SCHEMA public OWNER TO {owner}",
+            "REVOKE CREATE ON SCHEMA public FROM PUBLIC",
             "GRANT USAGE ON SCHEMA public TO {app}",
             (
                 "ALTER DEFAULT PRIVILEGES FOR ROLE {owner} IN SCHEMA public "
@@ -95,7 +96,14 @@ def _bootstrap_org(name: str, slug: str, kind: str, key_name: str) -> int:
     try:
         with tenant_transaction(org_id) as conn:
             insert_organisation(conn, org_id, name=name, slug=slug, kind=org_kind)
-            _, full_key = create_api_key(conn, ctx, name=key_name, scopes=scopes, expires_at=None)
+            _, full_key = create_api_key(
+                conn,
+                ctx,
+                name=key_name,
+                scopes=scopes,
+                expires_at=None,
+                grantor_scopes=ALL_SCOPES,  # bootstrap grants any scope by design
+            )
     except ApiError as e:
         print(f"bootstrap-org failed: {e.message}", file=sys.stderr)
         return 1

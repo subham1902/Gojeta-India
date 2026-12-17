@@ -21,10 +21,6 @@ def test_cursor_is_normalised_to_utc() -> None:
     assert got == ts and got.utcoffset() == timedelta(0)
 
 
-@pytest.mark.parametrize(
-    "bad",
-    ["", "!!!", "bm90LWEtY3Vyc29y", "e30", "\u00e9", "A" * 5000],
-)
 def _enc(raw: str) -> str:
     import base64
 

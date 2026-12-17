@@ -1,3 +1,4 @@
+import json
 import threading
 import time
 from collections.abc import Callable
@@ -9,6 +10,7 @@ from helpers import MintOrg, auth, owner_sql
 
 from gojeta.api.app import create_app
 from gojeta.cli import run_cli
+from gojeta.control_plane.idempotency.service import request_hash
 from gojeta.control_plane.projects import service as projects_service
 
 RW = ["projects:read", "projects:write"]
@@ -99,7 +101,7 @@ def test_concurrent_same_idempotency_key_creates_one(
 
     monkeypatch.setattr(projects_service, "create_project", slow)
     app = create_app()
-    barrier = threading.Barrier(2)
+    barrier = threading.Barrier(2, timeout=10)
     results: list[Any] = []
 
     def worker() -> None:
@@ -157,15 +159,58 @@ def test_stale_in_progress_row_is_taken_over(
         o=o.org_id,
         k="key-stuck-1",
     )
-    # Fresh placeholder (crashed or still running worker): in progress.
+    # Fresh placeholder with a different hash: the key is already tied to another request.
     r = _post(bare_api, o.key, BODY, "key-stuck-1")
     assert r.status_code == 409
-    # Hash differs from 'x' so a fresh placeholder reports reuse, not conflict; now make it
-    # stale and confirm takeover regardless of the stored hash.
+    assert r.json()["error"]["code"] == "IDEMPOTENCY_KEY_REUSED"
+    # Once stale (crashed worker), it is taken over regardless of the stored hash.
     _backdate(settings_for_db, o.org_id, "key-stuck-1", "6 minutes", null_response=True)
     again = _post(bare_api, o.key, BODY, "key-stuck-1")
     assert again.status_code == 201
     assert _count(settings_for_db, o.org_id) == 1
+
+
+def test_in_progress_same_request_is_409_conflict(
+    bare_api: TestClient, mint_org: MintOrg, settings_for_db: Any
+) -> None:
+    o = mint_org(scopes=RW)
+    digest = request_hash("POST", "/v1/projects", json.dumps(BODY, separators=(",", ":")).encode())
+    owner_sql(
+        settings_for_db.owner_url,
+        o.org_id,
+        "INSERT INTO idempotency_keys (organisation_id, key, request_hash) VALUES (:o, :k, :h)",
+        o=o.org_id,
+        k="key-inflight-1",
+        h=digest,
+    )
+    r = _post(bare_api, o.key, BODY, "key-inflight-1")
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "CONFLICT"
+    assert _count(settings_for_db, o.org_id) == 0
+
+
+def test_complete_after_claim_was_taken_over_conflicts_and_rolls_back(
+    mint_org: MintOrg, settings_for_db: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If the claim changed hands before complete(), the business write must not commit."""
+    o = mint_org(scopes=RW)
+    real: Callable[..., Any] = projects_service.create_project
+
+    def steal_then_create(*args: Any, **kwargs: Any) -> Any:
+        owner_sql(
+            settings_for_db.owner_url,
+            o.org_id,
+            "UPDATE idempotency_keys SET request_hash = 'other' WHERE key = :k",
+            k="key-stolen-1",
+        )
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(projects_service, "create_project", steal_then_create)
+    with TestClient(create_app()) as client:
+        r = _post(client, o.key, BODY, "key-stolen-1")
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "CONFLICT"
+    assert _count(settings_for_db, o.org_id) == 0
 
 
 def test_purge_idempotency_removes_only_expired(

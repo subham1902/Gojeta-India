@@ -409,4 +409,8 @@ def test_key_secret_never_logged(api, seeded, caplog): # full key absent from ca
 - R5: `GET /v1/audit-events` paginates by `occurred_at` (not `created_at`).
 - R16: replaying an API-key creation returns `api_key: null`; the key is shown once.
 - R14: migration 0003 adds owner purge policies so `purge-idempotency` can delete expired rows.
+- R21: migration 0004 (`kernel_hardening`) revokes UPDATE/DELETE on `organisations` from `gojeta_app` (column-level UPDATE on name, policy, updated_at only) so a tenant cannot rewrite `kind`.
+- R22: revoking a key requires the target's scopes to be a subset of the caller's (403 INSUFFICIENT_SCOPE); order: 404, self 409, already revoked 409, subset 403.
+- R23: revoked/expired keys audit `api_key.auth_failed` (reason), and 403 INSUFFICIENT_SCOPE audits `authz.denied`, each in its own committed transaction.
+- R24: minor hardening in 0004 and code: `api_keys` list index, `alembic_version` revoked from the app role, `hide_parameters=True`, `complete()` guards on claim ownership, `create_api_key` requires `grantor_scopes`, db-bootstrap revokes CREATE on public from PUBLIC.
 - Task 9: no PR is opened by the implementer; the controller opens it after the whole-branch review.

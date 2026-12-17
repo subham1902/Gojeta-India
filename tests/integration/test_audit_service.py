@@ -114,7 +114,7 @@ def test_details_redacted_and_input_not_mutated(fresh_org: str) -> None:
         aid = record_audit(
             conn,
             _ctx(fresh_org),
-            action="api_key.create",
+            action="api_key.created",
             resource_type="api_key",
             resource_id="key_1",
             outcome="denied",

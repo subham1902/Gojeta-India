@@ -48,3 +48,18 @@ def test_idempotency_dependency_precedes_tx() -> None:
                 f"{route.path}: list the idempotency dependency before Tx"
             )
     assert seen >= 1
+
+
+def test_scope_checks_precede_claim_and_tx() -> None:
+    """A denied request must be audited while no request transaction is held (R23)."""
+    seen = 0
+    for route in _api_routes(create_app().routes):
+        calls = [d.call for d in route.dependant.dependencies]
+        scope_idx = [i for i, c in enumerate(calls) if getattr(c, "__name__", "") == "dependency"]
+        later = [calls.index(c) for c in (get_claim, get_tx) if c in calls]
+        if scope_idx and later:
+            seen += 1
+            assert max(scope_idx) < min(later), (
+                f"{route.path}: declare the scope dependency before Tx / idempotency"
+            )
+    assert seen >= 4

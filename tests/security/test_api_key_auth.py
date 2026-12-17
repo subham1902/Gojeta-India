@@ -2,6 +2,7 @@ import logging
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
@@ -16,6 +17,7 @@ from gojeta.api import deps
 from gojeta.api.app import create_app
 from gojeta.api.deps import Tx, get_context, require_scopes
 from gojeta.common.errors import ApiError, ErrorCode
+from gojeta.control_plane.api_keys.keys import ALL_SCOPES
 from gojeta.control_plane.api_keys.service import create_api_key, revoke_api_key
 from gojeta.control_plane.context import RequestContext
 from gojeta.control_plane.db import tenant_transaction
@@ -100,7 +102,7 @@ def test_revoked_and_expired_keys_are_401(
     revoked = mint_org()
     assert api.get(URL, headers=auth(revoked.key)).status_code == 200
     with tenant_transaction(revoked.org_id) as conn:
-        revoke_api_key(conn, system_ctx(revoked.org_id), revoked.key_id)
+        revoke_api_key(conn, replace(system_ctx(revoked.org_id), scopes=ALL_SCOPES), revoked.key_id)
     r = api.get(URL, headers=auth(revoked.key))
     assert r.status_code == 401 and r.json()["error"] == EXPECTED_401
 
@@ -278,15 +280,29 @@ def test_touch_does_not_hold_row_lock_during_request(
 def test_unknown_scope_rejected(mint_org: MintOrg) -> None:
     org = mint_org()
     with pytest.raises(ApiError) as e, tenant_transaction(org.org_id) as conn:
-        create_api_key(conn, system_ctx(org.org_id), name="x", scopes=["nope:read"])
+        create_api_key(
+            conn, system_ctx(org.org_id), name="x", scopes=["nope:read"], grantor_scopes=ALL_SCOPES
+        )
     assert e.value.code == "VALIDATION_FAILED"
 
 
 def test_killswitch_only_for_gojeta_orgs(mint_org: MintOrg) -> None:
     cust, gj = mint_org("customer"), mint_org("gojeta")
     with pytest.raises(ApiError) as e, tenant_transaction(cust.org_id) as conn:
-        create_api_key(conn, system_ctx(cust.org_id), name="x", scopes=["admin:killswitch"])
+        create_api_key(
+            conn,
+            system_ctx(cust.org_id),
+            name="x",
+            scopes=["admin:killswitch"],
+            grantor_scopes=ALL_SCOPES,
+        )
     assert e.value.code == "VALIDATION_FAILED"
     with tenant_transaction(gj.org_id) as conn:
-        out, _ = create_api_key(conn, system_ctx(gj.org_id), name="x", scopes=["admin:killswitch"])
+        out, _ = create_api_key(
+            conn,
+            system_ctx(gj.org_id),
+            name="x",
+            scopes=["admin:killswitch"],
+            grantor_scopes=ALL_SCOPES,
+        )
     assert out.scopes == ["admin:killswitch"]

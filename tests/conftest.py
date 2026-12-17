@@ -19,6 +19,7 @@ from gojeta.api.app import create_app
 from gojeta.cli import run_cli
 from gojeta.common.config import get_settings
 from gojeta.common.ids import new_id
+from gojeta.control_plane.api_keys.keys import ALL_SCOPES
 from gojeta.control_plane.api_keys.service import create_api_key
 from gojeta.control_plane.db import app_engine, tenant_transaction
 from gojeta.control_plane.organisations.service import OrgKind, insert_organisation
@@ -120,6 +121,7 @@ def mint_org(settings_for_db: Any) -> MintOrg:
                 name="k",
                 scopes=scopes if scopes is not None else ["projects:read"],
                 expires_at=expires_at,
+                grantor_scopes=ALL_SCOPES,
             )
         return OrgWithKey(org_id, out.id, full)
 

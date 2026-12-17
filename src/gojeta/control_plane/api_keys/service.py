@@ -89,11 +89,12 @@ def create_api_key(
     name: str,
     scopes: list[str],
     expires_at: datetime | None = None,
-    grantor_scopes: frozenset[str] | None = None,
+    grantor_scopes: frozenset[str],
 ) -> tuple[ApiKeyOut, str]:
     """Create a key in `ctx.organisation_id` (the caller's transaction must be scoped to it).
 
-    With `grantor_scopes` (the calling key's scopes) the new key may only receive a subset.
+    `grantor_scopes` (required) are the calling key's scopes: the new key may only receive a
+    subset. The bootstrap CLI and test fixtures pass `ALL_SCOPES` explicitly to bypass the limit.
 
     Returns the stored record and the full key, which is shown to the caller exactly once.
     """
@@ -102,14 +103,13 @@ def create_api_key(
     unknown = sorted(set(scopes) - ALL_SCOPES)
     if unknown:
         raise ApiError(ErrorCode.VALIDATION_FAILED, "Unknown scope.", {"unknown_scopes": unknown})
-    if grantor_scopes is not None:
-        missing = sorted(set(scopes) - grantor_scopes)
-        if missing:
-            raise ApiError(
-                ErrorCode.INSUFFICIENT_SCOPE,
-                "Cannot grant scopes the calling key does not have.",
-                {"missing_scopes": missing},
-            )
+    missing = sorted(set(scopes) - grantor_scopes)
+    if missing:
+        raise ApiError(
+            ErrorCode.INSUFFICIENT_SCOPE,
+            "Cannot grant scopes the calling key does not have.",
+            {"missing_scopes": missing},
+        )
     if KILLSWITCH_SCOPE in scopes:
         kind = conn.execute(
             text("SELECT kind FROM organisations WHERE id = :o"), {"o": ctx.organisation_id}
@@ -174,9 +174,11 @@ def list_api_keys(
 
 
 def revoke_api_key(conn: Connection, ctx: RequestContext, key_id: str) -> ApiKeyOut:
-    """Revoke a key of the caller's organisation. A key cannot revoke itself (lock-out)."""
-    if key_id == ctx.actor_id:
-        raise ApiError(ErrorCode.CONFLICT, "A key cannot revoke itself.")
+    """Revoke a key of the caller's organisation.
+
+    Checks in order: unknown/other tenant 404, self 409 (lock-out), already revoked 409,
+    target scopes not a subset of the caller's 403 (a lesser key cannot lock out a greater one).
+    """
     row = conn.execute(
         text(
             f"SELECT {_COLUMNS} FROM api_keys WHERE id = :id AND organisation_id = :org FOR UPDATE"
@@ -185,8 +187,17 @@ def revoke_api_key(conn: Connection, ctx: RequestContext, key_id: str) -> ApiKey
     ).first()
     if row is None:
         raise ApiError(ErrorCode.NOT_FOUND, "Resource not found.")
+    if key_id == ctx.actor_id:
+        raise ApiError(ErrorCode.CONFLICT, "A key cannot revoke itself.")
     if row.revoked_at is not None:
         raise ApiError(ErrorCode.INVALID_STATE_TRANSITION, "API key is already revoked.")
+    not_covered = sorted(set(row.scopes) - ctx.scopes)
+    if not_covered:
+        raise ApiError(
+            ErrorCode.INSUFFICIENT_SCOPE,
+            "Cannot revoke a key with scopes the calling key does not have.",
+            {"missing_scopes": not_covered},
+        )
     updated = conn.execute(
         text(
             "UPDATE api_keys SET revoked_at = now() WHERE id = :id AND organisation_id = :org"
@@ -207,8 +218,8 @@ def authenticate(
 ) -> RequestContext:
     """Resolve `Authorization: Bearer <key>` to a RequestContext.
 
-    Every failure mode raises the identical 401 error. A known prefix with a wrong secret is
-    audited (denied) in that key's organisation, in its own committed transaction.
+    Every failure mode raises the identical 401 error. A known prefix with a wrong secret, or the
+    right secret on a revoked/expired key, is audited (denied) in that key's organisation, in its own committed transaction.
     """
     if not authorization_header:
         raise _auth_error()
@@ -227,7 +238,11 @@ def authenticate(
         _audit_failure(row.organisation_id, row.key_id, request_id, ip, user_agent)
         raise _auth_error()
     now = datetime.now(UTC)
-    if row.revoked_at is not None or (row.expires_at is not None and row.expires_at <= now):
+    if row.revoked_at is not None:
+        _audit_failure(row.organisation_id, row.key_id, request_id, ip, user_agent, "revoked")
+        raise _auth_error()
+    if row.expires_at is not None and row.expires_at <= now:
+        _audit_failure(row.organisation_id, row.key_id, request_id, ip, user_agent, "expired")
         raise _auth_error()
     return RequestContext(
         organisation_id=row.organisation_id,
@@ -241,7 +256,12 @@ def authenticate(
 
 
 def _audit_failure(
-    org_id: str, key_id: str, request_id: str, ip: str | None, user_agent: str | None
+    org_id: str,
+    key_id: str,
+    request_id: str,
+    ip: str | None,
+    user_agent: str | None,
+    reason: str | None = None,
 ) -> None:
     ctx = RequestContext(
         organisation_id=org_id,
@@ -261,9 +281,30 @@ def _audit_failure(
                 resource_type="api_key",
                 resource_id=key_id,
                 outcome="denied",
+                details={"reason": reason} if reason else None,
             )
     except Exception:
         logger.exception("Could not write auth_failed audit event (request_id=%s)", request_id)
+
+
+def audit_scope_denied(ctx: RequestContext, *, resource_id: str, required: list[str]) -> None:
+    """Audit a 403 INSUFFICIENT_SCOPE (`authz.denied`) in its own committed transaction.
+
+    Must run while the request transaction is not open. Never raises; details never hold secrets.
+    """
+    try:
+        with tenant_transaction(ctx.organisation_id) as conn:
+            record_audit(
+                conn,
+                ctx,
+                action="authz.denied",
+                resource_type="api",
+                resource_id=resource_id,
+                outcome="denied",
+                details={"required_scopes": required},
+            )
+    except Exception:
+        logger.exception("Could not write authz.denied audit event (request_id=%s)", ctx.request_id)
 
 
 def normalise_ip(value: str | None) -> str | None:
@@ -301,6 +342,7 @@ __all__ = [
     "ALL_SCOPES",
     "ApiKeyCreate",
     "ApiKeyOut",
+    "audit_scope_denied",
     "authenticate",
     "create_api_key",
     "list_api_keys",

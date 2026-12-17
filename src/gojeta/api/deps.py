@@ -8,7 +8,12 @@ from sqlalchemy import Connection
 
 from gojeta.api.envelope import current_request_id
 from gojeta.common.errors import ApiError, ErrorCode
-from gojeta.control_plane.api_keys.service import authenticate, normalise_ip, touch_last_used
+from gojeta.control_plane.api_keys.service import (
+    audit_scope_denied,
+    authenticate,
+    normalise_ip,
+    touch_last_used,
+)
 from gojeta.control_plane.context import RequestContext
 from gojeta.control_plane.db import tenant_transaction
 
@@ -27,8 +32,16 @@ def get_context(request: Request) -> RequestContext:
 
 
 def require_scopes(*scopes: str) -> Callable[..., RequestContext]:
-    def dependency(ctx: Annotated[RequestContext, Depends(get_context)]) -> RequestContext:
+    def dependency(
+        request: Request, ctx: Annotated[RequestContext, Depends(get_context)]
+    ) -> RequestContext:
         if not set(scopes) <= ctx.scopes:
+            route = request.scope.get("route")
+            audit_scope_denied(
+                ctx,
+                resource_id=getattr(route, "path", None) or request.url.path,
+                required=list(scopes),
+            )
             raise ApiError(
                 ErrorCode.INSUFFICIENT_SCOPE,
                 "Insufficient scope.",

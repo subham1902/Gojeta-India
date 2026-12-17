@@ -1,6 +1,6 @@
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Header, Query
+from fastapi import APIRouter, Depends, Query
 from fastapi import status as http_status
 
 from gojeta.api.deps import Tx, require_scopes
@@ -15,13 +15,6 @@ router = APIRouter(prefix="/v1/projects", tags=["projects"])
 
 Reader = Annotated[RequestContext, Depends(require_scopes("projects:read"))]
 Writer = Annotated[RequestContext, Depends(require_scopes("projects:write"))]
-IdempotencyKey = Annotated[
-    str | None,
-    Header(
-        alias="Idempotency-Key",
-        description="Required on POST (1-128 chars). Same key and body replays the stored response.",
-    ),
-]
 
 
 def _dump(project: ProjectOut) -> dict[str, Any]:
@@ -60,6 +53,5 @@ def update_project(
     body: ProjectUpdate,
     ctx: Writer,
     conn: Tx,
-    idempotency_key: IdempotencyKey = None,
 ) -> dict[str, Any]:
     return envelope(_dump(service.update_project(conn, ctx, project_id, body)))

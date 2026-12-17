@@ -17,7 +17,7 @@ from gojeta.common.config import get_settings
 @lru_cache
 def app_engine() -> Engine:
     """Engine for the `gojeta_app` role (cannot bypass row-level security)."""
-    return create_engine(get_settings().database_url, pool_pre_ping=True)
+    return create_engine(get_settings().database_url, pool_pre_ping=True, hide_parameters=True)
 
 
 @contextmanager

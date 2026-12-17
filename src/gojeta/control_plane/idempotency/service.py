@@ -140,14 +140,27 @@ def claim(
 
 
 def complete(conn: Connection, claimed: Claim, status: int, response: dict[str, Any]) -> None:
-    """Store the response through the request connection (atomic with the business write)."""
-    conn.execute(
+    """Store the response through the request connection (atomic with the business write).
+
+    Only succeeds while our placeholder is still ours (same hash, no response yet). If the claim
+    was taken over meanwhile, raise CONFLICT so the request transaction rolls back its write.
+    """
+    done = conn.execute(
         text(
             "UPDATE idempotency_keys SET response_status = :s, response_body = CAST(:b AS jsonb)"
-            " WHERE organisation_id = :o AND key = :k"
+            " WHERE organisation_id = :o AND key = :k AND request_hash = :h"
+            " AND response_status IS NULL"
         ),
-        {"s": status, "b": json.dumps(response), "o": claimed.org_id, "k": claimed.key},
+        {
+            "s": status,
+            "b": json.dumps(response),
+            "o": claimed.org_id,
+            "k": claimed.key,
+            "h": claimed.digest,
+        },
     )
+    if done.rowcount == 0:
+        raise ApiError(ErrorCode.CONFLICT, "A request with this Idempotency-Key is in progress.")
 
 
 def release(engine: Engine | None, claimed: Claim) -> None:

@@ -1247,24 +1247,6 @@
               "title": "Project Id",
               "type": "string"
             }
-          },
-          {
-            "description": "Required on POST (1-128 chars). Same key and body replays the stored response.",
-            "in": "header",
-            "name": "Idempotency-Key",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Required on POST (1-128 chars). Same key and body replays the stored response.",
-              "title": "Idempotency-Key"
-            }
           }
         ],
         "requestBody": {
