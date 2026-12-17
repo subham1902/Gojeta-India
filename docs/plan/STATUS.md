@@ -6,7 +6,7 @@ Update this file in every PR. Status values: `done`, `in progress`, `next`, `pla
 |---|---|---|---|---|
 | M0 | Foundation | done | none | #1 |
 | M1 | Repo hardening and enforced boundaries | done | none (recorded in ROADMAP) | #1 |
-| M2 | Tenancy kernel | **next** | [M02-tenancy-kernel.md](milestones/M02-tenancy-kernel.md) | |
+| M2 | Tenancy kernel | in review | [M02-tenancy-kernel.md](milestones/M02-tenancy-kernel.md) | |
 | M3 | Connector contract, secrets, safe egress, LLM connector | planned (needs secret-storage decision, G-ADR-019) | to be written | |
 | M4 | Execution skeleton, authorisations, connector lifecycle | planned (needs queue decision) | to be written | |
 | M5 | Unified AI system registry | planned | to be written | |
@@ -22,10 +22,16 @@ Update this file in every PR. Status values: `done`, `in progress`, `next`, `pla
 | M15 | Continuous assurance | planned | to be written | |
 | M16 | Enterprise expansion | planned | to be written | |
 
-## Last verified state (17 Dec 2026, branch `claude/phase-0-foundation`)
-- `ruff check .`: pass. `mypy` (strict): no issues. `lint-imports`: 5 contracts kept. `pytest`: 2 passed.
-- Alembic upgrade, downgrade and upgrade against Postgres 16: pass. `/v1/health/ready` returns 200 with Postgres and Redis up.
-- Web: lint, typecheck and build pass. gitleaks: no leaks across 3 commits.
+## Last verified state (17 Dec 2026, branch `claude/m02-tenancy-kernel`)
+- `ruff check .`: pass; `ruff format --check .`: 94 files formatted. `mypy` (strict): no issues in 34 source files. `lint-imports`: 5 contracts kept, 0 broken. `pytest` (with `GOJETA_REQUIRE_DB=1`): 156 passed, 1 warning.
+- Alembic upgrade head, downgrade base, upgrade head against Postgres 16: pass (head is 0003).
+- Web: lint, typecheck and build pass. `docs/api/openapi.json` matches the app (contract test).
+
+## Open issues (M2)
+- Audit and log flooding via a known key prefix (wrong-secret attempts are audited; plan-mandated).
+- `StarletteDeprecationWarning` from the httpx `TestClient` (one warning in pytest output).
+- The owner role can SELECT expired idempotency rows across tenants (migration 0003 `purge_expired_read`).
+- Further items are tracked for the whole-branch review.
 
 ## Decisions waiting on the human (G-ADR-019)
 - Secret storage and key management (before M3); interim default documented.

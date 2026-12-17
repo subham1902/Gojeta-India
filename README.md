@@ -43,6 +43,23 @@ uvicorn gojeta.api.app:app --reload     # http://localhost:8000/v1/health/ready,
 pnpm install && pnpm --filter web dev   # http://localhost:3000
 ```
 
+## Bootstrapping a dev org
+After `alembic upgrade head`, create an organisation and its first API key:
+```bash
+python -m gojeta.cli bootstrap-org --name "Acme Dev" --slug acme-dev --kind customer --key-name dev
+# {"organisation_id": "org_...", "api_key": "gjk_dev_..."}
+```
+The key is printed once and never stored in clear; copy it now. `--kind gojeta` also grants the killswitch scope. Use it as `Authorization: Bearer gjk_dev_...`.
+
+## API
+Interactive docs: `/v1/docs` (schema at `/v1/openapi.json`; committed snapshot in `docs/api/openapi.json`).
+- Success: `{"data": ..., "meta": {"request_id": "req_...", "api_version": "v1"}}`. Errors: `{"error": {"code", "message", "details"}, "meta": {"request_id"}}`.
+- Auth: `Authorization: Bearer gjk_...`. Cross-tenant access returns 404 `NOT_FOUND`.
+- `POST /v1/projects` and `POST /v1/api-keys` require an `Idempotency-Key` header (1-128 chars, kept 24 h). Same body replays the response with `Idempotent-Replayed: true`; a different body gives 409 `IDEMPOTENCY_KEY_REUSED`; a request still in flight gives 409 `CONFLICT`. Replaying an API-key creation returns `api_key: null` because the key is shown once.
+- Lists use cursor pagination: `limit` (default 50, max 200) and `cursor`.
+- Clean up expired idempotency rows with `python -m gojeta.cli purge-idempotency`.
+- After changing the API, regenerate the snapshot with `python -m gojeta.cli export-openapi` (needs no database); a contract test fails on drift.
+
 ## Checks (CI runs all of these)
 ```bash
 ruff check . && mypy && lint-imports && pytest

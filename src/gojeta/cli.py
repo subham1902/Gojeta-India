@@ -112,6 +112,23 @@ def purge_idempotency(owner_url: str) -> int:
         return cur.rowcount
 
 
+def render_openapi() -> str:
+    """Deterministic OpenAPI JSON for the app; needs no database or secrets."""
+    import json
+
+    from gojeta.api.app import create_app
+
+    return json.dumps(create_app().openapi(), sort_keys=True, indent=2) + "\n"
+
+
+def export_openapi(out: str) -> None:
+    from pathlib import Path
+
+    path = Path(out)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(render_openapi())
+
+
 def run_cli(argv: Sequence[str] | None = None, *, admin_url: str | None = None) -> int:
     parser = argparse.ArgumentParser(prog="gojeta.cli")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -122,6 +139,8 @@ def run_cli(argv: Sequence[str] | None = None, *, admin_url: str | None = None) 
     boot.add_argument("--kind", choices=["gojeta", "customer"], default="customer")
     boot.add_argument("--key-name", required=True)
     sub.add_parser("purge-idempotency", help="delete idempotency keys older than 24 hours")
+    exp = sub.add_parser("export-openapi", help="write the OpenAPI schema as deterministic JSON")
+    exp.add_argument("--out", default="docs/api/openapi.json")
     args = parser.parse_args(argv)
 
     if args.command == "db-bootstrap":
@@ -138,6 +157,9 @@ def run_cli(argv: Sequence[str] | None = None, *, admin_url: str | None = None) 
         print(
             f"purge-idempotency: deleted {purge_idempotency(get_settings().migration_database_url)}"
         )
+    elif args.command == "export-openapi":
+        export_openapi(args.out)
+        print(f"export-openapi: wrote {args.out}")
     elif args.command == "bootstrap-org":
         return _bootstrap_org(args.name, args.slug, args.kind, args.key_name)
     return 0
