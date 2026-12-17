@@ -25,6 +25,27 @@ def test_cursor_is_normalised_to_utc() -> None:
     "bad",
     ["", "!!!", "bm90LWEtY3Vyc29y", "e30", "\u00e9", "A" * 5000],
 )
+def _enc(raw: str) -> str:
+    import base64
+
+    return base64.urlsafe_b64encode(raw.encode()).rstrip(b"=").decode()
+
+
+SEMANTIC_BAD = [
+    _enc("0001-01-01T00:00:00+05:00|prj_x"),  # overflows on conversion to UTC
+    _enc("2026-01-01T00:00:00+00:00|a\x00b"),  # NUL in id
+    _enc("2026-01-01T00:00:00+00:00|"),  # empty id
+]
+
+
+@pytest.mark.parametrize("bad", SEMANTIC_BAD)
+def test_semantically_bad_cursor_is_bad_request(bad: str) -> None:
+    with pytest.raises(ApiError) as e:
+        decode_cursor(bad)
+    assert e.value.code is ErrorCode.BAD_REQUEST
+
+
+@pytest.mark.parametrize("bad", ["", "!!!", "bm90LWEtY3Vyc29y", "e30", "\u00e9", "A" * 5000])
 def test_garbage_cursor_is_bad_request(bad: str) -> None:
     with pytest.raises(ApiError) as e:
         decode_cursor(bad)

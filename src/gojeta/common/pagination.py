@@ -43,11 +43,11 @@ def decode_cursor(cursor: str) -> tuple[datetime, str]:
     try:
         raw = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)).decode("utf-8")
         stamp, sep, id_ = raw.partition("|")
-        if not sep or not id_:
+        if not sep or not id_ or "\x00" in id_:
             raise ValueError("shape")
         created_at = datetime.fromisoformat(stamp)
-    except (binascii.Error, UnicodeDecodeError, ValueError) as e:
+        if created_at.tzinfo is None:
+            raise ValueError("naive timestamp")
+        return created_at.astimezone(UTC), id_
+    except (binascii.Error, UnicodeDecodeError, ValueError, OverflowError) as e:
         raise _bad() from e
-    if created_at.tzinfo is None:
-        raise _bad()
-    return created_at.astimezone(UTC), id_

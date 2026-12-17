@@ -1,3 +1,4 @@
+import base64
 from typing import Any
 
 import pytest
@@ -93,7 +94,17 @@ def test_bad_limit_is_422(api: TestClient, mint_org: MintOrg, limit: Any) -> Non
     assert r.status_code == 422 and r.json()["error"]["code"] == "VALIDATION_FAILED"
 
 
-@pytest.mark.parametrize("cursor", ["garbage", "!!!", "e30", "AAAA"])
+@pytest.mark.parametrize(
+    "cursor",
+    [
+        "garbage",
+        "!!!",
+        "e30",
+        "AAAA",
+        base64.urlsafe_b64encode(b"0001-01-01T00:00:00+05:00|prj_x").rstrip(b"=").decode(),
+        base64.urlsafe_b64encode(b"2026-01-01T00:00:00+00:00|a\x00b").rstrip(b"=").decode(),
+    ],
+)
 def test_garbage_cursor_is_400(api: TestClient, mint_org: MintOrg, cursor: str) -> None:
     o = mint_org(scopes=RW)
     r = api.get("/v1/projects", params={"cursor": cursor}, headers=auth(o.key))
@@ -257,3 +268,28 @@ def test_openapi_describes_project_payloads(api: TestClient) -> None:
             "schema"
         ]
         assert "$ref" in schema and "Envelope" in schema["$ref"]
+
+
+def test_identical_created_at_paginates_each_once_in_id_desc_order(
+    api: TestClient, mint_org: MintOrg, settings_for_db: Any
+) -> None:
+    o = mint_org(scopes=RW)
+    h = auth(o.key)
+    ids = [api.post("/v1/projects", json=BODY, headers=h).json()["data"]["id"] for _ in range(3)]
+    owner_sql(
+        settings_for_db.owner_url,
+        o.org_id,
+        "UPDATE projects SET created_at = '2026-01-01T00:00:00+00'",
+    )
+    seen: list[str] = []
+    cursor: str | None = None
+    while True:
+        params: dict[str, Any] = {"limit": 1}
+        if cursor:
+            params["cursor"] = cursor
+        body = api.get("/v1/projects", params=params, headers=h).json()
+        seen += [x["id"] for x in body["data"]]
+        cursor = body["meta"]["next_cursor"]
+        if cursor is None:
+            break
+    assert seen == sorted(ids, reverse=True)
