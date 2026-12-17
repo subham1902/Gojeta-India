@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
 from gojeta.api.deps import Tx, require_scopes
-from gojeta.api.envelope import envelope
+from gojeta.api.envelope import Envelope, envelope
 from gojeta.common.errors import ApiError, ErrorCode
 from gojeta.control_plane.context import RequestContext
 from gojeta.control_plane.organisations.service import get_organisation
@@ -22,7 +22,7 @@ class OrganisationCurrent(BaseModel):
     created_at: datetime
 
 
-@router.get("/current", response_model=None)
+@router.get("/current", response_model=Envelope[OrganisationCurrent])
 def current_organisation(
     ctx: Annotated[RequestContext, Depends(any_key)],
     conn: Tx,

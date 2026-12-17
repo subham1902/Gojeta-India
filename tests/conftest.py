@@ -2,18 +2,26 @@ import os
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import psycopg
 import pytest
 from alembic import command
 from alembic.config import Config
+from fastapi.testclient import TestClient
+from helpers import MintOrg, OrgWithKey, system_ctx
 from pydantic import ValidationError
 from sqlalchemy.engine import make_url
 
+from gojeta.api.app import create_app
 from gojeta.cli import run_cli
 from gojeta.common.config import get_settings
-from gojeta.control_plane.db import app_engine
+from gojeta.common.ids import new_id
+from gojeta.control_plane.api_keys.service import create_api_key
+from gojeta.control_plane.db import app_engine, tenant_transaction
+from gojeta.control_plane.organisations.service import OrgKind, insert_organisation
 
 # Deterministic, non-secret values for tests (real values come from the environment).
 os.environ.setdefault("GOJETA_API_KEY_PEPPER", "test-pepper-not-a-secret")
@@ -92,3 +100,32 @@ def settings_for_db(migrated_db: TestDb, monkeypatch: pytest.MonkeyPatch) -> Ite
     app_engine().dispose()
     get_settings.cache_clear()
     app_engine.cache_clear()
+
+
+@pytest.fixture
+def mint_org(settings_for_db: Any) -> MintOrg:
+    """Factory: a fresh org (never deleted: audit rows are undeletable) plus one real key."""
+
+    def _mint(
+        kind: OrgKind = "customer",
+        scopes: list[str] | None = None,
+        expires_at: datetime | None = None,
+    ) -> OrgWithKey:
+        org_id = new_id("org")
+        with tenant_transaction(org_id) as conn:
+            insert_organisation(conn, org_id, name="n", slug=f"s-{org_id[4:].lower()}", kind=kind)
+            out, full = create_api_key(
+                conn,
+                system_ctx(org_id),
+                name="k",
+                scopes=scopes if scopes is not None else ["projects:read"],
+                expires_at=expires_at,
+            )
+        return OrgWithKey(org_id, out.id, full)
+
+    return _mint
+
+
+@pytest.fixture
+def api(settings_for_db: Any) -> Iterator[TestClient]:
+    yield TestClient(create_app())

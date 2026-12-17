@@ -9,6 +9,7 @@ from uuid import uuid4
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -36,6 +37,27 @@ def envelope(data: Any, *, next_cursor: str | None = None) -> dict[str, Any]:
     if next_cursor is not None:
         meta["next_cursor"] = next_cursor
     return {"data": data, "meta": meta}
+
+
+class Meta(BaseModel):
+    request_id: str
+    api_version: str = API_VERSION
+
+
+class ListMeta(Meta):
+    next_cursor: str | None = None
+
+
+class Envelope[T](BaseModel):
+    """Documented shape of a success body (routes return `envelope(...)` dicts)."""
+
+    data: T
+    meta: Meta
+
+
+class ListEnvelope[T](BaseModel):
+    data: list[T]
+    meta: ListMeta
 
 
 def error_body(

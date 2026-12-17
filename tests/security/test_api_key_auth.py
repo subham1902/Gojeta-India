@@ -6,9 +6,10 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
 import pytest
-from conftest import MintOrg, Seeded, auth, system_ctx
+from conftest import Seeded
 from fastapi import Depends
 from fastapi.testclient import TestClient
+from helpers import MintOrg, auth, system_ctx
 from sqlalchemy import create_engine, text
 
 from gojeta.api import deps
