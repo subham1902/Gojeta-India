@@ -1,6 +1,6 @@
 # Architecture Decision Register
 
-Source: *Gojeta Frozen Architecture & Decision Register v1.0* (17 Dec 2026). Frozen decisions are constraints: change them only via a new ADR with rationale, alternatives, impact and migration plan.
+Baseline: [`../architecture/baseline-v1.0.md`](../architecture/baseline-v1.0.md), from *Gojeta Frozen Architecture & Decision Register v1.0* (17 Dec 2026). Frozen decisions are constraints: change them only via a new ADR with rationale, alternatives, impact and migration plan.
 
 | ID | Decision | Status |
 |---|---|---|
@@ -19,4 +19,19 @@ Source: *Gojeta Frozen Architecture & Decision Register v1.0* (17 Dec 2026). Fro
 | [G-ADR-013](G-ADR-013.md) | Services-first launch | Frozen |
 | [G-ADR-014](G-ADR-014.md) | No forced migration | Frozen |
 
-Open (not frozen): cloud/region, identity provider, queue beyond Redis, runner packaging, integrations, quotas, HA, SSO/CMK timing.
+## Amendments and new decisions (after baseline)
+
+| ID | Decision | Status |
+|---|---|---|
+| [G-ADR-015](G-ADR-015.md) | Vertical slice first; phases re-sequenced | Accepted |
+| [G-ADR-016](G-ADR-016.md) | Methodology: detectors, repeated trials, judge models | Accepted (judge vendor open) |
+| [G-ADR-017](G-ADR-017.md) | Finding review lifecycle | Accepted |
+| [G-ADR-018](G-ADR-018.md) | Target safety limits and emergency stop | Accepted |
+| [G-ADR-019](G-ADR-019.md) | Deadlines for open decisions | Accepted |
+| [G-ADR-020](G-ADR-020.md) | Single Python package, enforced boundaries | Accepted, implemented |
+| [G-ADR-021](G-ADR-021.md) | v0.1 scope cut (runner, SDKs, webhooks to v0.2) | Accepted |
+| [G-ADR-022](G-ADR-022.md) | Build vs integrate test library | Proposed: decide before M6 |
+
+New ADRs: copy the structure above (Status, Context, Decision, Alternatives, Impact/migration), take the next number, and add a row here.
+
+Open (not frozen; deadlines in G-ADR-019): cloud/region, identity provider, queue beyond Redis, runner packaging, integrations, quotas, HA, SSO/CMK timing.

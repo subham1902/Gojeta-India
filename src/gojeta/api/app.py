@@ -6,7 +6,7 @@ from fastapi import FastAPI, Response
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import SQLAlchemyError
 
-from gojeta_api.config import get_settings
+from gojeta.common.config import get_settings
 
 API_VERSION = "v1"
 

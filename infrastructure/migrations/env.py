@@ -1,7 +1,7 @@
 from alembic import context
 from sqlalchemy import create_engine
 
-from gojeta_api.config import get_settings
+from gojeta.common.config import get_settings
 
 target_metadata = None
 

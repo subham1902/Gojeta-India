@@ -15,23 +15,56 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "httpx>=0.27", "ruff>=0.5", "mypy>=1.10"]
+dev = ["pytest>=8", "httpx>=0.27", "ruff>=0.5", "mypy>=1.10", "import-linter>=2.1"]
 
 [build-system]
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
-where = ["apps/api"]
+where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 
 [tool.ruff]
 line-length = 100
-src = ["apps/api"]
+src = ["src"]
 
 [tool.mypy]
 strict = true
-mypy_path = "apps/api"
-packages = ["gojeta_api"]
+mypy_path = "src"
+packages = ["gojeta"]
+
+[tool.importlinter]
+root_package = "gojeta"
+
+[[tool.importlinter.contracts]]
+name = "Execution plane never imports control plane or API (G-ADR-005/012)"
+type = "forbidden"
+source_modules = ["gojeta.execution"]
+forbidden_modules = ["gojeta.control_plane", "gojeta.api"]
+
+[[tool.importlinter.contracts]]
+name = "Connectors do not depend on orchestration (G-ADR-002)"
+type = "forbidden"
+source_modules = ["gojeta.connectors"]
+forbidden_modules = ["gojeta.control_plane", "gojeta.api", "gojeta.execution"]
+
+[[tool.importlinter.contracts]]
+name = "Assurance engine is pure domain logic"
+type = "forbidden"
+source_modules = ["gojeta.assurance"]
+forbidden_modules = ["gojeta.control_plane", "gojeta.api", "gojeta.execution"]
+
+[[tool.importlinter.contracts]]
+name = "Common imports nothing else from gojeta"
+type = "forbidden"
+source_modules = ["gojeta.common"]
+forbidden_modules = ["gojeta.api", "gojeta.control_plane", "gojeta.connectors", "gojeta.assurance", "gojeta.execution"]
+
+[[tool.importlinter.contracts]]
+name = "API layer does not reach into workers"
+type = "forbidden"
+source_modules = ["gojeta.api"]
+forbidden_modules = ["gojeta.execution"]

@@ -4,6 +4,13 @@ on:
   pull_request:
 permissions: {contents: read}
 jobs:
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - name: Scan full history for committed secrets
+        run: docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.21.2 git /repo --redact --verbose
   api:
     runs-on: ubuntu-latest
     services:
@@ -25,6 +32,8 @@ jobs:
       - run: pip install -e ".[dev]"
       - run: ruff check .
       - run: mypy
+      - name: Module boundaries (G-ADR-020)
+        run: lint-imports
       - run: pytest
       - name: Migrations apply from empty DB and reverse
         run: |

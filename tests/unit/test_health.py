@@ -1,6 +1,6 @@
 from fastapi.testclient import TestClient
 
-from gojeta_api.main import app
+from gojeta.api.app import app
 
 client = TestClient(app)
 
