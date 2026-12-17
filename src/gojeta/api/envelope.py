@@ -1,5 +1,6 @@
 """Response envelope, request-id middleware and error handlers."""
 
+import logging
 import re
 from contextvars import ContextVar
 from typing import Any
@@ -12,6 +13,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from gojeta.common.errors import ApiError, ErrorCode
+
+logger = logging.getLogger("gojeta.api")
 
 API_VERSION = "v1"
 REQUEST_ID_HEADER = "X-Request-Id"
@@ -83,12 +86,29 @@ class RequestIdMiddleware:
         try:
             await self.app(scope, receive, send_wrapper)
         except Exception:
+            logger.exception("Unhandled exception (request_id=%s)", rid)
             if started:
                 raise
             response = _error_response(500, ErrorCode.INTERNAL_ERROR, "Internal error.")
             await response(scope, receive, send)
         finally:
             request_id_var.reset(token)
+
+
+_HTTP_CODES: dict[int, ErrorCode] = {
+    401: ErrorCode.AUTHENTICATION_REQUIRED,
+    403: ErrorCode.FORBIDDEN,
+    404: ErrorCode.NOT_FOUND,
+    405: ErrorCode.BAD_REQUEST,
+    429: ErrorCode.RATE_LIMITED,
+}
+_HTTP_MESSAGES: dict[int, str] = {
+    401: "Authentication required.",
+    403: "Forbidden.",
+    404: "Resource not found.",
+    405: "Method not allowed.",
+    429: "Rate limit exceeded.",
+}
 
 
 def register_error_handlers(app: FastAPI) -> None:
@@ -103,13 +123,14 @@ def register_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(StarletteHTTPException)
     async def _http(request: Request, exc: StarletteHTTPException) -> JSONResponse:
-        if exc.status_code == 404:
-            return _error_response(404, ErrorCode.NOT_FOUND, "Resource not found.")
-        if exc.status_code == 405:
-            return _error_response(405, ErrorCode.BAD_REQUEST, "Method not allowed.")
-        code = ErrorCode.INTERNAL_ERROR if exc.status_code >= 500 else ErrorCode.BAD_REQUEST
-        return _error_response(exc.status_code, code, "Request could not be processed.")
-
-    @app.exception_handler(Exception)
-    async def _unhandled(request: Request, exc: Exception) -> JSONResponse:
-        return _error_response(500, ErrorCode.INTERNAL_ERROR, "Internal error.")
+        status = exc.status_code
+        code = _HTTP_CODES.get(status)
+        if code is None:
+            code = ErrorCode.INTERNAL_ERROR if status >= 500 else ErrorCode.BAD_REQUEST
+        message = "Internal error." if status >= 500 else _HTTP_MESSAGES.get(status, "Request could not be processed.")
+        response = _error_response(status, code, message)
+        if exc.headers:
+            for k, v in exc.headers.items():
+                if k.lower() != "x-request-id":
+                    response.headers[k] = v
+        return response

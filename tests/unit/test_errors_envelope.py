@@ -1,9 +1,10 @@
+import logging
 import re
 from collections.abc import Iterator
 from typing import Any
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
@@ -61,8 +62,34 @@ def test_unknown_route_is_enveloped_404(client: TestClient) -> None:
 
 def test_wrong_method_is_400(client: TestClient) -> None:
     r = client.post("/v1/ok")
-    assert r.status_code == 405 or r.status_code == 400
+    assert r.status_code == 405
     assert r.json()["error"]["code"] == "BAD_REQUEST"
+    assert "GET" in r.headers["Allow"]
+
+
+def test_http_exception_429_maps_to_rate_limited(app: FastAPI) -> None:
+    @app.get("/v1/slow")
+    def slow() -> None:
+        raise HTTPException(status_code=429, headers={"Retry-After": "7"})
+
+    with TestClient(app, raise_server_exceptions=False) as c:
+        r = c.get("/v1/slow")
+    assert r.status_code == 429
+    assert r.json()["error"]["code"] == "RATE_LIMITED"
+    assert r.headers["Retry-After"] == "7"
+    assert r.headers["X-Request-Id"] == r.json()["meta"]["request_id"]
+
+
+def test_unhandled_exception_is_logged_with_request_id(
+    client: TestClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.ERROR, logger="gojeta.api"):
+        r = client.get("/v1/boom", headers={"X-Request-Id": "logged_req_01"})
+    assert r.json()["error"]["message"] == "Internal error."
+    assert "secret-in-exception" not in r.text
+    recs = [x for x in caplog.records if x.levelno == logging.ERROR and x.name == "gojeta.api"]
+    assert recs and "logged_req_01" in recs[0].getMessage()
+    assert recs[0].exc_info is not None
 
 
 def test_api_error_response(client: TestClient) -> None:
