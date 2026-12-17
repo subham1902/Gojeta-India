@@ -6,7 +6,7 @@ Update this file in every PR. Status values: `done`, `in progress`, `next`, `pla
 |---|---|---|---|---|
 | M0 | Foundation | done | none | #1 |
 | M1 | Repo hardening and enforced boundaries | done | none (recorded in ROADMAP) | #1 |
-| M2 | Tenancy kernel | in review | [M02-tenancy-kernel.md](milestones/M02-tenancy-kernel.md) | |
+| M2 | Tenancy kernel | in review | [M02-tenancy-kernel.md](milestones/M02-tenancy-kernel.md) | #2 |
 | M3 | Connector contract, secrets, safe egress, LLM connector | planned (needs secret-storage decision, G-ADR-019) | to be written | |
 | M4 | Execution skeleton, authorisations, connector lifecycle | planned (needs queue decision) | to be written | |
 | M5 | Unified AI system registry | planned | to be written | |
