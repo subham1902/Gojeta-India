@@ -23,7 +23,7 @@ Update this file in every PR. Status values: `done`, `in progress`, `next`, `pla
 | M16 | Enterprise expansion | planned | to be written | |
 
 ## Last verified state (17 Dec 2026, branch `claude/m02-tenancy-kernel`)
-- `ruff check .`: pass; `ruff format --check .`: 94 files formatted. `mypy` (strict): no issues in 34 source files. `lint-imports`: 5 contracts kept, 0 broken. `pytest` (with `GOJETA_REQUIRE_DB=1`): 167 passed, 1 warning.
+- `ruff check .`: pass; `ruff format --check .`: 96 files formatted. `mypy` (strict): no issues in 34 source files. `lint-imports`: 5 contracts kept, 0 broken. `pytest` (with `GOJETA_REQUIRE_DB=1`): 167 passed, 1 warning.
 - Alembic upgrade head, downgrade base, upgrade head against Postgres 16: pass (head is 0004).
 - Web: lint, typecheck and build pass. `docs/api/openapi.json` matches the app (contract test).
 
