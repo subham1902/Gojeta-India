@@ -8,6 +8,7 @@ import psycopg
 import pytest
 from alembic import command
 from alembic.config import Config
+from pydantic import ValidationError
 from sqlalchemy.engine import make_url
 
 from gojeta.cli import run_cli
@@ -43,7 +44,12 @@ def _unavailable(reason: str) -> None:
 
 @pytest.fixture(scope="session")
 def migrated_db() -> Iterator[TestDb]:
-    admin_base = os.environ.get("DATABASE_ADMIN_URL") or get_settings().database_admin_url
+    admin_base = os.environ.get("DATABASE_ADMIN_URL")
+    if not admin_base:
+        try:
+            admin_base = get_settings().database_admin_url
+        except ValidationError as e:  # unconfigured environment: no .env, no env vars
+            _unavailable(f"settings not configured ({e.error_count()} missing/invalid)")
     if not admin_base:
         _unavailable("DATABASE_ADMIN_URL not set")
     assert admin_base is not None
