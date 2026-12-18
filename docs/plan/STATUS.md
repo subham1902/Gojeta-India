@@ -7,7 +7,7 @@ Update this file in every PR. Status values: `done`, `in progress`, `next`, `pla
 | M0 | Foundation | done | none | #1 |
 | M1 | Repo hardening and enforced boundaries | done | none (recorded in ROADMAP) | #1 |
 | M2 | Tenancy kernel | done | [M02-tenancy-kernel.md](milestones/M02-tenancy-kernel.md) | #1, #2 |
-| M3 | Connector contract, secrets, safe egress, LLM connector | **next** (plan written, in review; secret-storage decision recorded in [G-ADR-023](../adr/G-ADR-023.md)) | [M03-connectors-secrets-egress.md](milestones/M03-connectors-secrets-egress.md) | |
+| M3 | Connector contract, secrets, safe egress, LLM connector | **in review** (secret-storage decision recorded in [G-ADR-023](../adr/G-ADR-023.md)) | [M03-connectors-secrets-egress.md](milestones/M03-connectors-secrets-egress.md) | PR: TBD (stacked on #8) |
 | M4 | Execution skeleton, authorisations, connector lifecycle | planned (needs queue decision) | to be written | |
 | M5 | Unified AI system registry | planned | to be written | |
 | M6 | Assessments and execution engine | planned (needs G-ADR-022 decided) | to be written | |
@@ -22,10 +22,16 @@ Update this file in every PR. Status values: `done`, `in progress`, `next`, `pla
 | M15 | Continuous assurance | planned | to be written | |
 | M16 | Enterprise expansion | planned | to be written | |
 
-## Last verified state (17 Dec 2026, branch `claude/m02-tenancy-kernel`)
-- `ruff check .`: pass; `ruff format --check .`: 96 files formatted. `mypy` (strict): no issues in 34 source files. `lint-imports`: 5 contracts kept, 0 broken. `pytest` (with `GOJETA_REQUIRE_DB=1`): 167 passed, 1 warning.
-- Alembic upgrade head, downgrade base, upgrade head against Postgres 16: pass (head is 0004).
+## Last verified state (18 Dec 2026, branch `claude/m03-implementation`)
+- `ruff check .`: pass; `ruff format --check .`: 124 files formatted. `mypy` (strict): no issues in 47 source files. `lint-imports`: 5 contracts kept, 0 broken. `pytest` (with `GOJETA_REQUIRE_DB=1`): 566 passed, 1 warning.
+- Alembic upgrade head, downgrade base, upgrade head against Postgres 16: pass (head is 0005).
 - Web: lint, typecheck and build pass. `docs/api/openapi.json` matches the app (contract test).
+
+## Open issues (M3)
+- The local secret store is dev-only until the M9 KMS decision; no real customer credentials before then.
+- The `allow_private_networks` runner path is M13; the cloud code path hard-codes it off.
+- The connector lifecycle API is M4. `gojeta.execution.scheduler` cannot import `control_plane`, so health-job credential grants must be issued by a control-plane component acting with `actor_type="service"`.
+- The `StarletteDeprecationWarning` (one warning) comes from the httpx `TestClient`.
 
 ## Open issues (M2)
 - Audit and log flooding via a known key prefix (wrong-secret attempts are audited; plan-mandated).
