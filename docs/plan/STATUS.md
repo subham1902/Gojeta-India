@@ -7,7 +7,7 @@ Update this file in every PR. Status values: `done`, `in progress`, `next`, `pla
 | M0 | Foundation | done | none | #1 |
 | M1 | Repo hardening and enforced boundaries | done | none (recorded in ROADMAP) | #1 |
 | M2 | Tenancy kernel | done | [M02-tenancy-kernel.md](milestones/M02-tenancy-kernel.md) | #1, #2 |
-| M3 | Connector contract, secrets, safe egress, LLM connector | **in review** (secret-storage decision recorded in [G-ADR-023](../adr/G-ADR-023.md)) | [M03-connectors-secrets-egress.md](milestones/M03-connectors-secrets-egress.md) | PR: TBD (stacked on #8) |
+| M3 | Connector contract, secrets, safe egress, LLM connector | **in review** (secret-storage decision recorded in [G-ADR-023](../adr/G-ADR-023.md)) | [M03-connectors-secrets-egress.md](milestones/M03-connectors-secrets-egress.md) | [#8](https://github.com/subham1902/Gojeta-India/pull/8) (plan), [#9](https://github.com/subham1902/Gojeta-India/pull/9) (implementation) |
 | M4 | Execution skeleton, authorisations, connector lifecycle | planned (needs queue decision) | to be written | |
 | M5 | Unified AI system registry | planned | to be written | |
 | M6 | Assessments and execution engine | planned (needs G-ADR-022 decided) | to be written | |
