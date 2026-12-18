@@ -337,7 +337,7 @@ class SafeHttpClient:
                 raise ValueError("invalid header name")
             if lowered in _FORBIDDEN_REQUEST_HEADERS:
                 raise ValueError(f"header {lowered!r} cannot be set by the caller")
-            if any(c in value for c in "\r\n\0"):
+            if not value.isascii() or any(c in value for c in "\r\n\0"):
                 raise ValueError("invalid header value")
             out[lowered] = value
         return out

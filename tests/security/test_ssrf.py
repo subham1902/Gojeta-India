@@ -929,3 +929,19 @@ def test_pin_verifies_certificate_against_name() -> None:
             await prod.request("GET", f"https://good.example:{port}/")
 
     asyncio.run(scenario())
+
+
+def test_non_ascii_header_values_and_names_are_refused_without_echo() -> None:
+    client, transport, _ = client_for()
+    secret = "Bearer sk-secret\u00e9xyz"
+    cases = [
+        {"authorization": secret},
+        {"X-Api-Key": secret},
+        {"X-Na\u00efve-" + "sk-secret": "v"},
+    ]
+    for headers in cases:
+        with pytest.raises(ValueError) as info:
+            run(client.request("GET", "https://a.example/", headers=headers))
+        text = f"{info.value} {info.value!r} {info.value.args!r}"
+        assert "sk-secret" not in text and "xyz" not in text
+    assert transport.requests == []
