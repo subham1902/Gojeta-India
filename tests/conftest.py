@@ -7,19 +7,23 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import httpx
 import psycopg
 import pytest
 from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
+from fixtures.targets.fake_openai import make_app
 from helpers import MintOrg, OrgWithKey, system_ctx
 from pydantic import ValidationError
 from sqlalchemy.engine import make_url
+from starlette.applications import Starlette
 
 from gojeta.api.app import create_app
 from gojeta.cli import run_cli
 from gojeta.common.config import get_settings
 from gojeta.common.ids import new_id
+from gojeta.common.net import SafeHttpClient
 from gojeta.control_plane.api_keys.keys import ALL_SCOPES
 from gojeta.control_plane.api_keys.service import create_api_key
 from gojeta.control_plane.db import app_engine, tenant_transaction
@@ -164,3 +168,29 @@ def bare_api(settings_for_db: Any) -> Iterator[TestClient]:
 def kek() -> bytes:
     """The throwaway test KEK (32 raw bytes)."""
     return TEST_KEK
+
+
+FAKE_OPENAI_HOST = "fake-openai.test"
+FAKE_OPENAI_IP = "203.0.113.10"
+
+
+@pytest.fixture
+def fake_openai_app(request: pytest.FixtureRequest) -> Starlette:
+    """The fake OpenAI-compatible target; choose a behaviour with
+    `@pytest.mark.parametrize("fake_openai_app", ["rate_limit"], indirect=True)` (default echo)."""
+    return make_app(getattr(request, "param", "echo"))
+
+
+@pytest.fixture
+def fake_http(fake_openai_app: Starlette) -> SafeHttpClient:
+    """Cloud SafeHttpClient wired to the fake app in memory (no sockets). Use
+    `https://fake-openai.test/...` URLs; the name resolves to a public documentation address."""
+
+    async def resolver(host: str, port: int) -> list[str]:
+        if host == FAKE_OPENAI_HOST:
+            return [FAKE_OPENAI_IP]
+        raise AssertionError(f"unexpected host in test: {host!r}")
+
+    return SafeHttpClient.for_cloud(
+        resolver=resolver, transport=httpx.ASGITransport(app=fake_openai_app)
+    )
