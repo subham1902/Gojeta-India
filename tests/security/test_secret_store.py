@@ -239,7 +239,6 @@ def test_plaintext_never_in_caplog_repr_or_exception(
     mint_org: MintOrg,
     store: LocalEncryptedSecretStore,
     caplog: pytest.LogCaptureFixture,
-    owner_engine: Engine,
 ) -> None:
     caplog.set_level(logging.DEBUG)
     org = mint_org().org_id
@@ -268,9 +267,33 @@ def test_plaintext_never_in_caplog_repr_or_exception(
     assert repr(got) == "SecretBytes(****)" and str(got) == "SecretBytes(****)"
     # no key material either
     assert _b64(_key("wrong")) not in repr(wrong)
-    with owner_engine.begin() as c:
-        audit_text = str(c.execute(text("SELECT details FROM audit_events")).all())
+    # audit_events is FORCE RLS: read it as the tenant, and prove the rows exist first
+    with tenant_transaction(org) as conn:
+        rows = _audit_rows(conn, ref)
+    assert [r.outcome for r in rows if r.action == "secret.accessed"] == ["success", "error"]
+    audit_text = str([(r.action, r.outcome, r.resource_type, r.details) for r in rows])
     assert planted not in audit_text
+
+
+@pytest.mark.parametrize("op", ["get", "delete"])
+def test_malformed_ref_is_never_echoed_into_audit(
+    mint_org: MintOrg, store: LocalEncryptedSecretStore, op: str
+) -> None:
+    org = mint_org().org_id
+    pasted = PLANTED.decode()
+    with tenant_transaction(org) as conn, pytest.raises(SecretNotFound):
+        if op == "get":
+            store.get(conn, system_ctx(org), pasted)
+        else:
+            store.delete(conn, system_ctx(org), pasted)
+    with tenant_transaction(org) as conn:
+        rows = list(
+            conn.execute(
+                text("SELECT resource_id, details FROM audit_events WHERE action LIKE 'secret.%'")
+            ).all()
+        )
+    assert [r.resource_id for r in rows] == ["invalid"]
+    assert pasted not in str(rows) and pasted[:8] not in str(rows)
 
 
 def test_gojeta_app_cannot_update_secrets(

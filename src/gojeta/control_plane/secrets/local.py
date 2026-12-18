@@ -2,6 +2,7 @@
 
 import base64
 import os
+import re
 from collections.abc import Mapping
 
 from cryptography.exceptions import InvalidTag
@@ -21,7 +22,8 @@ from gojeta.control_plane.secrets.store import (
 
 _KEY_BYTES = 32
 _NONCE_BYTES = 12
-_REF_AUDIT_MAX = 64
+_REF_RE = re.compile(r"^sec_[0-9A-HJKMNP-TV-Z]{26}$")
+_INVALID_REF_AUDIT_ID = "invalid"
 
 
 def _aad(org_id: str, secret_id: str) -> bytes:
@@ -129,7 +131,23 @@ class LocalEncryptedSecretStore:
         )
         return secret_id
 
+    @staticmethod
+    def _reject_malformed(conn: Connection, ctx: RequestContext, ref: str, action: str) -> None:
+        """A caller-supplied ref that is not a secret id is never queried or echoed."""
+        if _REF_RE.fullmatch(ref):
+            return
+        record_audit(
+            conn,
+            ctx,
+            action=action,
+            resource_type="secret",
+            resource_id=_INVALID_REF_AUDIT_ID,
+            outcome="error",
+        )
+        raise SecretNotFound
+
     def get(self, conn: Connection, ctx: RequestContext, ref: str) -> SecretBytes:
+        self._reject_malformed(conn, ctx, ref, "secret.accessed")
         row = conn.execute(
             text(
                 "SELECT organisation_id, purpose, ciphertext, nonce, kek_version FROM secrets"
@@ -144,7 +162,7 @@ class LocalEncryptedSecretStore:
                 ctx,
                 action="secret.accessed",
                 resource_type="secret",
-                resource_id=ref[:_REF_AUDIT_MAX],
+                resource_id=ref,
                 outcome="error",
             )
             raise SecretNotFound
@@ -171,6 +189,7 @@ class LocalEncryptedSecretStore:
         return SecretBytes(plaintext)
 
     def delete(self, conn: Connection, ctx: RequestContext, ref: str) -> None:
+        self._reject_malformed(conn, ctx, ref, "secret.deleted")
         row = conn.execute(
             text("DELETE FROM secrets WHERE id = :id AND organisation_id = :org RETURNING purpose"),
             {"id": ref, "org": ctx.organisation_id},
@@ -181,7 +200,7 @@ class LocalEncryptedSecretStore:
                 ctx,
                 action="secret.deleted",
                 resource_type="secret",
-                resource_id=ref[:_REF_AUDIT_MAX],
+                resource_id=ref,
                 outcome="error",
             )
             raise SecretNotFound

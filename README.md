@@ -8,7 +8,7 @@ API-first, connector-based, provider-neutral **AI assurance platform** for LLM, 
 1. [`AGENTS.md`](AGENTS.md): rules, reading order, quality gates, when to stop and ask.
 2. [`docs/plan/STATUS.md`](docs/plan/STATUS.md): current state and the next milestone.
 3. [`docs/plan/ROADMAP.md`](docs/plan/ROADMAP.md): the master plan, milestones M0–M16, decision-complete.
-4. [`docs/plan/milestones/`](docs/plan/milestones/): task-level TDD plans (M2 is ready to execute).
+4. [`docs/plan/milestones/`](docs/plan/milestones/): task-level TDD plans (M0–M2 done; M3 is in review).
 5. [`docs/adr/`](docs/adr/README.md): frozen decisions G-ADR-001..014 and amendments G-ADR-015 onward.
 6. [`docs/architecture/baseline-v1.0.md`](docs/architecture/baseline-v1.0.md): the frozen architecture baseline.
 7. [`docs/architecture/plan-audit-2026-12-17.md`](docs/architecture/plan-audit-2026-12-17.md): audit of the baseline and where each recommendation is addressed.

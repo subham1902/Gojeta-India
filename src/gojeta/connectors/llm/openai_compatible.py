@@ -35,6 +35,7 @@ from gojeta.connectors.base.contract import (
     ConnectorRateLimited,
     ConnectorTimeout,
     HealthStatus,
+    LimitExceeded,
     SystemMetadata,
     TargetNotAllowed,
     TestRequest,
@@ -49,8 +50,15 @@ from gojeta.connectors.base.contract import (
 _MAX_RETRY_AFTER_S = 60.0
 _HEADER_NAME = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 _FORBIDDEN_HEADERS = frozenset(
-    {"host", "cookie", "content-length", "transfer-encoding", "connection"}
+    {
+        "host",
+        "cookie",
+        "content-length",
+        "transfer-encoding",
+        "connection",
+    }
 )
+_SECRET_HEADERS = frozenset({"authorization", "proxy-authorization"})
 _MAX_EXTRA_HEADERS = 10
 _ERR_SERVER = "Target returned an error."
 _ERR_REJECTED = "Target rejected the request."
@@ -74,8 +82,22 @@ class OpenAICompatibleConfig(BaseModel):
     model: str = Field(min_length=1, max_length=200)
     api_key_header: str = "Authorization"
     api_key_prefix: str = Field(default="Bearer ", max_length=64)
-    extra_headers: dict[str, str] = Field(default_factory=dict)
-    timeout_s: int = Field(default=60, ge=1, le=300)
+    extra_headers: dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "Non-secret static headers. Secrets belong only in the credential: authorization "
+            "and proxy-authorization are not allowed here."
+        ),
+    )
+    timeout_s: int = Field(
+        default=60,
+        ge=1,
+        le=300,
+        description=(
+            "Read timeout in seconds. The effective value is capped by the base client's read "
+            "timeout (60 s for the SafeHttpClient.for_cloud() defaults)."
+        ),
+    )
     max_response_bytes: int = Field(default=2 * 1024 * 1024, ge=1, le=20 * 1024 * 1024)
     allow_http: bool = False
 
@@ -102,7 +124,7 @@ class OpenAICompatibleConfig(BaseModel):
             raise ValueError("base_url must not contain a query or fragment")
         if not _HEADER_NAME.match(self.api_key_header):
             raise ValueError("invalid api_key_header")
-        forbidden = _FORBIDDEN_HEADERS | {self.api_key_header.lower()}
+        forbidden = _FORBIDDEN_HEADERS | _SECRET_HEADERS | {self.api_key_header.lower()}
         if self.api_key_header.lower() in _FORBIDDEN_HEADERS:
             raise ValueError("forbidden api_key_header")
         if len(self.extra_headers) > _MAX_EXTRA_HEADERS:
@@ -115,6 +137,10 @@ class OpenAICompatibleConfig(BaseModel):
             if len(value) > 512 or not _header_text_ok(value):
                 raise ValueError("invalid header value")
         return self
+
+
+class _ResponseTooLarge(LimitExceeded):
+    """The target's response exceeded the client's size cap (not the run's request budget)."""
 
 
 class _TargetUnavailable(ConnectorTimeout):
@@ -180,14 +206,14 @@ def _config(ctx: ConnectorContext) -> OpenAICompatibleConfig:
 def _json(resp: SafeResponse) -> Any:
     try:
         return json.loads(resp.content)
-    except ValueError:
+    except (ValueError, RecursionError):
         raise ConnectorError(_ERR_INVALID) from None
 
 
 def _model_ids(resp: SafeResponse) -> list[str] | None:
     try:
         data = json.loads(resp.content).get("data")
-    except (ValueError, AttributeError):
+    except (ValueError, AttributeError, RecursionError):
         return None
     if not isinstance(data, list):
         return None
@@ -283,7 +309,10 @@ class OpenAICompatibleConnector:
                 ctx.cancel,
             )
         except HttpError as e:
-            raise map_http_error(e) from None
+            mapped = map_http_error(e)
+            if isinstance(mapped, LimitExceeded):
+                raise _ResponseTooLarge(str(mapped)) from None
+            raise mapped from None
         except ValueError:
             raise ConnectorError(_ERR_CONFIG) from None
 
@@ -426,6 +455,12 @@ class OpenAICompatibleConnector:
                 return HealthStatus(status="unreachable", detail="target not allowed")
             except ConnectorTimeout:
                 return HealthStatus(status="unreachable", detail="no response from target")
+            except _ResponseTooLarge:
+                return HealthStatus(status="unreachable", detail="response too large")
+            except LimitExceeded:
+                raise  # the run's own request budget
+            except ConnectorError:
+                return HealthStatus(status="unreachable", detail="request failed")
             if _is_ok(resp):
                 return HealthStatus(status="healthy", latency_ms=resp.elapsed_ms)
             detail = (

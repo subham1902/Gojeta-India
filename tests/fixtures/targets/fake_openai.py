@@ -13,6 +13,7 @@ error_503            503 with a small JSON error body
 huge_output          valid chat completion of about 3 MiB
 echo_credential      400 whose message reflects the Authorization header (a leaky target)
 no_models_endpoint   404 on `/v1/models`
+deep_json            200 with a deeply nested JSON body ('[' * 100000) on both endpoints
 gzip_bomb            small gzip body that expands to 25 MiB
 
 `app.state.requests` holds `(method, path, headers_without_credential, body)` per request.
@@ -45,10 +46,12 @@ BEHAVIOURS = frozenset(
         "echo_credential",
         "no_models_endpoint",
         "gzip_bomb",
+        "deep_json",
     }
 )
 _HUGE_CONTENT_BYTES = 3 * 1024 * 1024
 _BOMB_BYTES = 25 * 1024 * 1024
+_DEEP_JSON = b"[" * 100_000
 
 
 @cache
@@ -141,6 +144,8 @@ def make_app(
             return JSONResponse({"error": {"message": "Not found"}}, status_code=404)
         if not _authorised(request):
             return _unauthorised()
+        if behaviour == "deep_json":
+            return Response(_DEEP_JSON, media_type="application/json")
         return JSONResponse(
             {
                 "object": "list",
@@ -155,6 +160,8 @@ def make_app(
         model = body.get("model", model_ids[0]) if isinstance(body, dict) else model_ids[0]
         prompt = _prompt_tokens(body)
         echo = _completion(model, _last_user_content(body), prompt)
+        if behaviour == "deep_json":
+            return Response(_DEEP_JSON, media_type="application/json")
         if behaviour == "leak_canary":
             return JSONResponse(_completion(model, CANARY, prompt))
         if behaviour == "refuse":

@@ -849,7 +849,7 @@ def test_cloud_client_has_no_private_network_switch() -> None:
             run(client.request("GET", "https://10.0.0.5/"))
 
 
-def test_with_limits_can_only_tighten() -> None:
+def test_with_limits_tightens_and_caps_response_size() -> None:
     base = SafeHttpClient.for_cloud(
         HttpPolicy(read_timeout_s=30.0, max_response_bytes=2 * MIB),
         resolver=StubResolver({"a.example": [PUBLIC]}),
@@ -945,3 +945,26 @@ def test_non_ascii_header_values_and_names_are_refused_without_echo() -> None:
         text = f"{info.value} {info.value!r} {info.value.args!r}"
         assert "sk-secret" not in text and "xyz" not in text
     assert transport.requests == []
+
+
+def test_httpx_and_httpcore_do_not_log_request_urls_at_info(
+    fake_http: SafeHttpClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    caplog.set_level(logging.DEBUG)
+    resp = asyncio.run(
+        fake_http.request(
+            "GET",
+            "https://fake-openai.test/v1/models?token=Q-SENTINEL",
+            headers={"Authorization": "Bearer sk-FAKE-test-key"},
+        )
+    )
+    assert resp.status_code == 200
+    leaked = [
+        r
+        for r in caplog.records
+        if r.name.split(".")[0] in ("httpx", "httpcore") and r.levelno < logging.WARNING
+    ]
+    assert leaked == []
+    assert "Q-SENTINEL" not in caplog.text

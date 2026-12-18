@@ -449,6 +449,30 @@ def test_configured_response_cap_is_enforced(fake_http: SafeHttpClient) -> None:
         run(CONNECTOR.execute_test(make_ctx(fake_http, config=cfg), make_request()))
 
 
+@pytest.mark.parametrize("fake_openai_app", ["deep_json"], indirect=True)
+def test_deeply_nested_json_is_a_connector_error(fake_http: SafeHttpClient) -> None:
+    with pytest.raises(ConnectorError) as exc:
+        run(CONNECTOR.execute_test(make_ctx(fake_http), make_request()))
+    assert type(exc.value) is ConnectorError
+    # validate_connection: /models is 200 but unparseable -> a failed check, never a raw error
+    result = run(CONNECTOR.validate_connection(make_ctx(fake_http)))
+    assert result.ok is False
+
+
+@pytest.mark.parametrize("fake_openai_app", ["huge_output"], indirect=True)
+def test_health_check_maps_response_size_cap_to_unreachable(fake_http: SafeHttpClient) -> None:
+    cfg = OpenAICompatibleConfig(base_url=BASE, model="fake-model", max_response_bytes=10)
+    result = run(CONNECTOR.health_check(make_ctx(fake_http, config=cfg)))
+    assert result.status == "unreachable"
+
+
+def test_health_check_reraises_exhausted_request_budget(fake_http: SafeHttpClient) -> None:
+    ctx = make_ctx(fake_http, limits=LimitGuard(1, None))
+    ctx.limits.charge_request()
+    with pytest.raises(LimitExceeded):
+        run(CONNECTOR.health_check(ctx))
+
+
 @pytest.mark.parametrize("fake_openai_app", ["slow"], indirect=True)
 def test_slow_target_hits_deadline_as_timeout(fake_http: SafeHttpClient) -> None:
     sleeps = Sleeps()
@@ -539,6 +563,8 @@ def test_config_rejects_unknown_fields_userinfo_http_and_forbidden_headers() -> 
     bad(max_response_bytes=0)
     for name in ("Host", "cookie", "Content-Length", "Transfer-Encoding", "CONNECTION"):
         bad(extra_headers={name: "v"})
+    for name in ("Authorization", "PROXY-AUTHORIZATION"):
+        bad(api_key_header="X-Key", extra_headers={name: "v"})
     bad(extra_headers={"authorization": "v"})  # the configured api_key_header (default)
     bad(api_key_header="X-Key", extra_headers={"x-key": "v"})
     bad(extra_headers={"bad name": "v"})

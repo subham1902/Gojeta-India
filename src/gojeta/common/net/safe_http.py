@@ -13,6 +13,7 @@ import contextlib
 import copy
 import ipaddress
 import json as _json
+import logging
 import re
 import socket
 import ssl
@@ -34,6 +35,13 @@ from gojeta.common.net.errors import (
     TargetNotAllowedError,
 )
 from gojeta.common.net.ip_policy import IPAddress, check_resolved, is_denied_name, parse_host
+
+# httpx/httpcore log request URLs (pinned IPs, query strings) at INFO; keep them quiet unless the
+# application configured those loggers itself.
+for _name in ("httpx", "httpcore"):
+    _lg = logging.getLogger(_name)
+    if _lg.level == logging.NOTSET:
+        _lg.setLevel(logging.WARNING)
 
 Resolver = Callable[[str, int], Awaitable[list[str]]]
 TransportFactory = Callable[[str, str], httpx.AsyncBaseTransport]
@@ -264,7 +272,11 @@ class SafeHttpClient:
         max_response_bytes: int | None = None,
         allow_http: bool | None = None,
     ) -> "SafeHttpClient":
-        """A client whose limits are no looser than this one's."""
+        """A derived client with tightened timeouts and `allow_http`.
+
+        `read_timeout_s` can only be lowered and `allow_http` can only be turned off.
+        `max_response_bytes` may be raised or lowered, but never above the 20 MiB ceiling.
+        """
         base = self._policy
         if read_timeout_s is not None and not 0 < read_timeout_s <= base.read_timeout_s:
             raise ValueError("read_timeout_s can only be tightened")

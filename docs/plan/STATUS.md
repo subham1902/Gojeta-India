@@ -23,7 +23,7 @@ Update this file in every PR. Status values: `done`, `in progress`, `next`, `pla
 | M16 | Enterprise expansion | planned | to be written | |
 
 ## Last verified state (18 Dec 2026, branch `claude/m03-implementation`)
-- `ruff check .`: pass; `ruff format --check .`: 124 files formatted. `mypy` (strict): no issues in 47 source files. `lint-imports`: 5 contracts kept, 0 broken. `pytest` (with `GOJETA_REQUIRE_DB=1`): 566 passed, 1 warning.
+- `ruff check .`: pass; `ruff format --check .`: 124 files formatted. `mypy` (strict): no issues in 47 source files. `lint-imports`: 5 contracts kept, 0 broken. `pytest` (with `GOJETA_REQUIRE_DB=1`): 573 passed, 1 warning.
 - Alembic upgrade head, downgrade base, upgrade head against Postgres 16: pass (head is 0005).
 - Web: lint, typecheck and build pass. `docs/api/openapi.json` matches the app (contract test).
 
@@ -31,6 +31,8 @@ Update this file in every PR. Status values: `done`, `in progress`, `next`, `pla
 - The local secret store is dev-only until the M9 KMS decision; no real customer credentials before then.
 - The `allow_private_networks` runner path is M13; the cloud code path hard-codes it off.
 - The connector lifecycle API is M4. `gojeta.execution.scheduler` cannot import `control_plane`, so health-job credential grants must be issued by a control-plane component acting with `actor_type="service"`.
+- Failed `SecretStore.get` audit rows (SecretNotFound/SecretDecryptError) are written on the caller's transaction and are lost if the caller lets the exception roll back. M4 must resolve credentials through one control-plane helper that catches store errors, commits the audit, then re-raises; ADR-023's "every get is audited" holds only with that helper.
+- `HttpTransportError` (TLS failure, bad gzip, too many redirects) maps to a retryable `ConnectorTimeout` per the plan; reconsider a non-retryable transport error in a later milestone.
 - The `StarletteDeprecationWarning` (one warning) comes from the httpx `TestClient`.
 
 ## Open issues (M2)

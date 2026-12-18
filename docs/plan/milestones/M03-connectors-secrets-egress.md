@@ -18,7 +18,7 @@
 - Python ≥ 3.12; all code in `src/gojeta/`; every import-linter contract in `pyproject.toml` stays green. `connectors` must not import `control_plane`, `api` or `execution`.
 - IDs: `{prefix}_{26-char Crockford ULID}`; the new prefix is `sec`.
 - Outbound HTTP to customer-controlled URLs goes only through `gojeta.common.net.SafeHttpClient`. No other module imports `httpx` or `requests` (enforced by a test, Task 1).
-- Blocked IPv4: `0.0.0.0/8, 10/8, 100.64/10, 127/8, 169.254/16, 172.16/12, 192.0.0/24, 192.168/16, 198.18/15, 224/4, 240/4`. Blocked IPv6: `::/128, ::1/128, fc00::/7, fe80::/10, ff00::/8, ::ffff:0:0/96` (mapped addresses are checked as IPv4) and `fd00:ec2::254`. **Stricter than ROADMAP (recorded deviation):** also `::/96` (IPv4-compatible), `64:ff9b::/96` and `64:ff9b:1::/48` (NAT64), `2002::/16` (6to4) and `2001::/32` (Teredo); for mapped, compatible, NAT64 and 6to4 addresses the embedded IPv4 is extracted and judged by the IPv4 list.
+- Blocked IPv4: `0.0.0.0/8, 10/8, 100.64/10, 127/8, 169.254/16, 172.16/12, 192.0.0/24, 192.168/16, 198.18/15, 224/4, 240/4`. Blocked IPv6: `::/128, ::1/128, fc00::/7, fe80::/10, ff00::/8, ::ffff:0:0/96` (mapped addresses are checked as IPv4) and `fd00:ec2::254`. **Stricter than ROADMAP (recorded deviation):** also `::/96` (IPv4-compatible), `64:ff9b::/96` and `64:ff9b:1::/48` (NAT64), `2002::/16` (6to4) and `2001::/32` (Teredo); these ranges (IPv4-compatible, NAT64, 6to4, Teredo) are blocked outright (ruling P3), with no embedded IPv4 extracted; only mapped (`::ffff:0:0/96`) addresses are judged as IPv4.
 - Ports: 443 always; 80 only if `allow_http=True`; others only through an explicit allowlist. Redirects: at most 3, each re-validated. Response size: 2 MiB default, configurable up to 20 MiB per connector. Timeouts: connect 5 s, read from config.
 - `allow_private_networks=True` exists only for the customer-side runner (M13). The cloud code path hard-codes `False`.
 - Secrets: AES-256-GCM, AAD = `organisation_id|id`, KEK only from `GOJETA_SECRET_KEK` (a keyring of versions, see Task 2); the local store refuses `GOJETA_ENV=live`. The plaintext never appears in logs, errors, `repr`, API responses, audit details or exception messages. Every `SecretStore.get` is audited.
@@ -74,11 +74,11 @@
 **Interfaces:**
 - Produces:
   - `ip_policy.parse_host(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | str`: returns an address object for every IP-literal form (decimal, octal, hex, short, bracketed v6, v6 with zone id stripped and rejected, v4-mapped unwrapped to IPv4); otherwise returns the lower-cased, IDNA-encoded hostname without a trailing dot.
-  - `ip_policy.is_blocked_ip(ip) -> bool` for the ranges in Global Constraints, including the stricter IPv6 additions (embedded IPv4 in mapped, compatible, NAT64 and 6to4 addresses is extracted and judged by the IPv4 list).
+  - `ip_policy.is_blocked_ip(ip) -> bool` for the ranges in Global Constraints, including the stricter IPv6 additions (mapped addresses are judged as IPv4; IPv4-compatible, NAT64, 6to4 and Teredo ranges are blocked outright, ruling P3).
   - `class HttpPolicy(frozen dataclass)`: `allow_http: bool = False`, `allowed_ports: frozenset[int] = frozenset()`, `max_redirects: int = 3`, `max_response_bytes: int = 2 * 1024 * 1024` (hard ceiling 20 MiB, larger raises `ValueError`), `connect_timeout_s: float = 5.0`, `read_timeout_s: float = 60.0`.
   - `class SafeHttpClient`:
     - `SafeHttpClient.for_cloud(policy: HttpPolicy | None = None, *, resolver: Resolver | None = None, transport: httpx.AsyncBaseTransport | None = None)` (there is no private-network switch on `HttpPolicy` or `for_cloud`); `Resolver = Callable[[str, int], Awaitable[list[str]]]` (default uses `asyncio.get_running_loop().getaddrinfo`). `resolver` and `transport` exist for tests only. The constructor is private; the runner-only factory `SafeHttpClient._for_runner(...)` arrives in M13 and is not written now.
-    - `with_limits(*, read_timeout_s: float | None = None, max_response_bytes: int | None = None, allow_http: bool | None = None) -> SafeHttpClient`: returns a client whose limits can only be tightened relative to this client's ceilings (`allow_http` can be turned on only if the base policy allows it; `max_response_bytes` never exceeds 20 MiB). Connectors build their per-call client from their config with this method; `ConnectorContext.http` is the base client.
+    - `with_limits(*, read_timeout_s: float | None = None, max_response_bytes: int | None = None, allow_http: bool | None = None) -> SafeHttpClient`: returns a client with tightened timeouts and `allow_http` (`read_timeout_s` can only be lowered; `allow_http` can be turned on only if the base policy allows it); `max_response_bytes` may be raised up to the 20 MiB ceiling (ruling P4). Connectors build their per-call client from their config with this method; `ConnectorContext.http` is the base client.
     - `async request(method: str, url: str, *, headers: Mapping[str, str] | None = None, content: bytes | None = None, json: Any = None, credential_headers: frozenset[str] = frozenset(), deadline: datetime | None = None) -> SafeResponse`.
     - `SafeResponse`: `status_code: int`, `headers: Mapping[str, str]`, `content: bytes`, `url: str` (the final URL, no userinfo), `elapsed_ms: int`.
     - Errors (all subclass `HttpError`): `TargetNotAllowedError(reason: str)` (message never includes the resolved IP of a blocked target beyond the category, e.g. "private address"), `SizeLimitError`, `HttpTimeoutError`, `HttpTransportError`.
@@ -104,7 +104,7 @@
     - `test_response_size_cap_applies_after_decompression` (gzip bomb), `test_decoder_output_is_bounded_per_chunk` (peak decoded buffer ≤ cap + one chunk), `test_response_over_cap_raises_while_streaming`, `test_content_length_over_cap_refused_up_front`, `test_unknown_or_stacked_content_encoding_refused`; `test_max_response_bytes_over_20_mib_rejected`.
     - `test_expired_deadline_raises_before_connect`; `test_slow_drip_response_hits_overall_timeout` (an async transport that yields a byte every 100 ms).
     - `test_blocked_error_message_has_no_ip`.
-    - `test_env_proxy_vars_are_ignored` (set `HTTPS_PROXY`, `ALL_PROXY`, `SSL_CERT_FILE` with monkeypatch, build `for_cloud()` without a transport, assert no proxy mounts and the default verify context); `test_no_connection_reuse_across_hostnames` (two names on one IP produce two connections); `test_cloud_client_has_no_private_network_switch` (`HttpPolicy` has no such field; `for_cloud` with any arguments refuses 10.0.0.5); `test_with_limits_can_only_tighten`.
+    - `test_env_proxy_vars_are_ignored` (set `HTTPS_PROXY`, `ALL_PROXY`, `SSL_CERT_FILE` with monkeypatch, build `for_cloud()` without a transport, assert no proxy mounts and the default verify context); `test_no_connection_reuse_across_hostnames` (two names on one IP produce two connections); `test_cloud_client_has_no_private_network_switch` (`HttpPolicy` has no such field; `for_cloud` with any arguments refuses 10.0.0.5); `test_with_limits_tightens_and_caps_response_size`.
     - `test_pin_verifies_certificate_against_name` (one loopback TLS test with `trustme`, using a test-only constructor hook that adds the test CA and allows the loopback address: the right name passes, a wrong name fails verification, and connecting by the IP alone fails). This is the only test that proves the SNI/verification half of the pin end to end.
   - `tests/unit/test_no_direct_http.py::test_httpx_is_only_imported_in_common_net`.
 - [x] **Step 2: Run** them. Expected: FAIL (module missing).
@@ -270,7 +270,7 @@
 - [x] No module outside `gojeta.common.net` imports `httpx` or `requests` (Task 1). Proof: `tests/unit/test_no_direct_http.py::test_httpx_is_only_imported_in_common_net`.
 - [x] Migrations go up, down and up with head 0005 (Task 2). Proof: `alembic upgrade head && alembic downgrade base && alembic upgrade head` against Postgres 16, `alembic current` shows `0005 (head)` (command run on 18 Dec 2026, output in the task 6 report).
 - [x] `docs/api/openapi.json` unchanged (Task 6). Proof: `python -m gojeta.cli export-openapi` leaves the file unmodified (`git status` clean for it) and `tests/contract/test_openapi_snapshot.py::test_openapi_matches_committed_snapshot` passes.
-- [ ] All quality gates pass in CI and the PR description lists each criterion with its proof. Local gates pass (ruff, format, mypy, lint-imports, pytest 566 passed, alembic round trip, web lint/typecheck/build); CI and the PR description are pending, because the PR is not opened yet.
+- [ ] All quality gates pass in CI and the PR description lists each criterion with its proof. Local gates pass (ruff, format, mypy, lint-imports, pytest 573 passed, alembic round trip, web lint/typecheck/build); CI and the PR description are pending, because the PR is not opened yet.
 
 ## Self-review notes
 - Spec coverage: every ROADMAP M3 bullet (contract, retries, `TestRequest`/`TestResponse`, registry, connector config and behaviour, `SafeHttpClient`, `SecretStore` and local store, fake target, three test files) maps to a task.
@@ -278,10 +278,13 @@
 - Reviewed once by an independent reviewer (27 findings, all applied) before this commit; the PR remains the formal review gate.
 
 ## Deviations from the plan as first written
-- IPv6 blocklist is stricter than ROADMAP: also `::/96`, `64:ff9b::/96`, `64:ff9b:1::/48`, `2002::/16` and `2001::/32`; embedded IPv4 is extracted and judged by the IPv4 list (`gojeta.common.net.ip_policy`).
+- IPv6 blocklist is stricter than ROADMAP: also `::/96`, `64:ff9b::/96`, `64:ff9b:1::/48`, `2002::/16` and `2001::/32`. These NAT64, 6to4, IPv4-compatible and Teredo ranges are blocked outright (ruling P3); only mapped (`::ffff:0:0/96`) addresses are judged as IPv4 (`gojeta.common.net.ip_policy`).
 - `SecretStore` methods take `(conn, ctx, ...)` so the audit write shares the caller's transaction (`control_plane/secrets/store.py`); `get` returns `SecretBytes`.
 - `rotate_kek` is not on the `SecretStore` protocol: it is `LocalEncryptedSecretStore.rotate_kek(conn, from_version)`, run as the owner by `gojeta.cli rotate-kek`.
-- `SafeHttpClient.with_limits(...)` returns a copy with a tightened policy (it can only tighten); connectors use it for per-connector timeout, size cap and `allow_http`.
+- `SafeHttpClient.with_limits(...)` returns a copy with tightened timeouts and `allow_http`; it may raise `max_response_bytes` up to the 20 MiB ceiling (ruling P4). Connectors use it for per-connector timeout, size cap and `allow_http`.
+- `SafeHttpClient.for_cloud` takes a `transport_factory` (ruling P1) and `SafeHttpClient._for_tests` exists for tests (ruling P2).
+- New module `gojeta/common/net/errors.py` holds the egress error types; `idna` is a runtime dependency.
+- Fake target behaviours `error_503` and `deep_json` were added.
 - `ConnectorContext.sleep` is an injectable sleep passed to `with_retries`, so tests never wait for real backoff.
 - No `trace` connector family yet: `ConnectorFamily` has `llm`, `rag` and `agent`.
 - 502/503/504 from the target are retried like a timeout and surface as a generic `ConnectorError("Target returned an error.")` when exhausted (`_TargetUnavailable` in `connectors/llm/openai_compatible.py`; fake behaviour `error_503`).

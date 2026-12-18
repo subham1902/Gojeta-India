@@ -264,3 +264,12 @@ def test_assert_not_leaked_detects_log_records(caplog: pytest.LogCaptureFixture)
         logging.getLogger("t").info("key=%s", PLANTED)
     with pytest.raises(AssertionError):
         assert_not_leaked(caplog)
+
+
+def test_deep_json_returns_deeply_nested_body_on_both_endpoints() -> None:
+    app = make_app("deep_json")
+    chat = _call(app, "POST", "/v1/chat/completions", headers=AUTH, json_body=CHAT)
+    models = _call(app, "GET", "/v1/models", headers=AUTH)
+    for r in (chat, models):
+        assert r.status_code == 200
+        assert r.content == b"[" * 100_000
