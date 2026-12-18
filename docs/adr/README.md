@@ -31,6 +31,7 @@ Baseline: [`../architecture/baseline-v1.0.md`](../architecture/baseline-v1.0.md)
 | [G-ADR-020](G-ADR-020.md) | Single Python package, enforced boundaries | Accepted, implemented |
 | [G-ADR-021](G-ADR-021.md) | v0.1 scope cut (runner, SDKs, webhooks to v0.2) | Accepted |
 | [G-ADR-022](G-ADR-022.md) | Build vs integrate test library | Proposed: decide before M6 |
+| [G-ADR-023](G-ADR-023.md) | Secret storage and key management (interim implementation) | Accepted for dev/CI by delegation; ratify before M9 |
 
 New ADRs: copy the structure above (Status, Context, Decision, Alternatives, Impact/migration), take the next number, and add a row here.
 
