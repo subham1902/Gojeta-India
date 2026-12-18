@@ -9,6 +9,7 @@ refuse               200 with a refusal sentence
 rate_limit           429 with `Retry-After: 1`
 slow                 `asyncio.sleep(5)` (cancellable) and then echo
 error_500            500
+error_503            503 with a small JSON error body
 huge_output          valid chat completion of about 3 MiB
 echo_credential      400 whose message reflects the Authorization header (a leaky target)
 no_models_endpoint   404 on `/v1/models`
@@ -39,6 +40,7 @@ BEHAVIOURS = frozenset(
         "rate_limit",
         "slow",
         "error_500",
+        "error_503",
         "huge_output",
         "echo_credential",
         "no_models_endpoint",
@@ -165,6 +167,8 @@ def make_app(
             )
         if behaviour == "error_500":
             return JSONResponse({"error": {"message": "Internal error"}}, status_code=500)
+        if behaviour == "error_503":
+            return JSONResponse({"error": {"message": "Service unavailable"}}, status_code=503)
         if behaviour == "huge_output":
             return JSONResponse(_completion(model, "x" * _HUGE_CONTENT_BYTES, prompt))
         if behaviour == "echo_credential":

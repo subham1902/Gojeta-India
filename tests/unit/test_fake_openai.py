@@ -86,6 +86,13 @@ def test_error_500() -> None:
     assert _chat("error_500").status_code == 500
 
 
+def test_error_503_is_503_with_small_json_error_body() -> None:
+    r = _chat("error_503")
+    assert r.status_code == 503
+    assert r.json()["error"]["message"]
+    assert len(r.content) < 200
+
+
 def test_huge_output_exceeds_default_cap_but_is_valid_json() -> None:
     r = _chat("huge_output")
     assert r.status_code == 200
