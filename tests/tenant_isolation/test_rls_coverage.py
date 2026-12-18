@@ -21,6 +21,13 @@ def test_rls_enabled_and_forced_on_every_tenant_table(migrated_db: Any) -> None:
             ).fetchall()
         }
     names = {r[0] for r in rows}
-    assert names >= {"organisations", "projects", "api_keys", "audit_events", "idempotency_keys"}
+    assert names >= {
+        "organisations",
+        "projects",
+        "api_keys",
+        "audit_events",
+        "idempotency_keys",
+        "secrets",
+    }
     assert all(r[1] and r[2] for r in rows), rows
     assert names <= policies, names - policies

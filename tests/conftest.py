@@ -1,3 +1,4 @@
+import base64
 import os
 import uuid
 from collections.abc import Iterator
@@ -28,6 +29,10 @@ from gojeta.control_plane.organisations.service import OrgKind, insert_organisat
 os.environ.setdefault("GOJETA_API_KEY_PEPPER", "test-pepper-not-a-secret")
 os.environ.setdefault("GOJETA_OWNER_DB_PASSWORD", "owner-local-only")
 os.environ.setdefault("GOJETA_APP_DB_PASSWORD", "app-local-only")
+
+# Throwaway, low-entropy KEK for tests only (exactly 32 bytes; never a real key).
+TEST_KEK = b"test-kek-not-a-secret-32-bytes!!"
+TEST_KEK_B64 = base64.urlsafe_b64encode(TEST_KEK).decode()
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -153,3 +158,9 @@ def api(settings_for_db: Any) -> Iterator[TestClient]:
 def bare_api(settings_for_db: Any) -> Iterator[TestClient]:
     """Plain client that never adds headers (idempotency tests)."""
     yield TestClient(create_app())
+
+
+@pytest.fixture
+def kek() -> bytes:
+    """The throwaway test KEK (32 raw bytes)."""
+    return TEST_KEK

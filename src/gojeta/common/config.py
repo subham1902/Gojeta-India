@@ -18,6 +18,13 @@ class Settings(BaseSettings):
     database_admin_url: str | None = Field(default=None, validation_alias="DATABASE_ADMIN_URL")
     redis_url: str = Field(default="redis://localhost:6379/0", validation_alias="REDIS_URL")
     api_key_pepper: SecretStr = Field(validation_alias="GOJETA_API_KEY_PEPPER")
+    # Local secret store keyring (base64url, 32 bytes each). See G-ADR-023 and `rotate-kek`.
+    secret_kek: SecretStr | None = Field(default=None, validation_alias="GOJETA_SECRET_KEK")
+    secret_kek_version: int = Field(default=1, ge=1, validation_alias="GOJETA_SECRET_KEK_VERSION")
+    secret_kek_old: SecretStr | None = Field(default=None, validation_alias="GOJETA_SECRET_KEK_OLD")
+    secret_kek_old_version: int | None = Field(
+        default=None, ge=1, validation_alias="GOJETA_SECRET_KEK_OLD_VERSION"
+    )
     env: Literal["dev", "test", "live"] = Field(default="dev", validation_alias="GOJETA_ENV")
 
 

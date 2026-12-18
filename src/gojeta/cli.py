@@ -120,6 +120,33 @@ def purge_idempotency(owner_url: str) -> int:
         return cur.rowcount
 
 
+def rotate_kek(owner_url: str) -> int:
+    """Re-encrypt secrets at the old KEK version under the current KEK; return the row count.
+
+    Runs as gojeta_owner in one transaction. Prints nothing itself and never echoes key values.
+    """
+    from sqlalchemy import create_engine
+
+    from gojeta.common.config import get_settings
+    from gojeta.control_plane.secrets.local import LocalEncryptedSecretStore
+    from gojeta.control_plane.secrets.store import SecretStoreConfigError
+
+    settings = get_settings()
+    store = LocalEncryptedSecretStore.from_settings(settings)
+    if not (settings.secret_kek_old and settings.secret_kek_old.get_secret_value()) or (
+        settings.secret_kek_old_version is None
+    ):
+        raise SecretStoreConfigError(
+            "rotate-kek needs GOJETA_SECRET_KEK_OLD and GOJETA_SECRET_KEK_OLD_VERSION."
+        )
+    engine = create_engine(owner_url, hide_parameters=True)
+    try:
+        with engine.begin() as conn:
+            return store.rotate_kek(conn, settings.secret_kek_old_version)
+    finally:
+        engine.dispose()
+
+
 def render_openapi() -> str:
     """Deterministic OpenAPI JSON for the app; needs no database or secrets."""
     import json
@@ -147,6 +174,9 @@ def run_cli(argv: Sequence[str] | None = None, *, admin_url: str | None = None) 
     boot.add_argument("--kind", choices=["gojeta", "customer"], default="customer")
     boot.add_argument("--key-name", required=True)
     sub.add_parser("purge-idempotency", help="delete idempotency keys older than 24 hours")
+    sub.add_parser(
+        "rotate-kek", help="re-encrypt secrets from GOJETA_SECRET_KEK_OLD to the new KEK"
+    )
     exp = sub.add_parser("export-openapi", help="write the OpenAPI schema as deterministic JSON")
     exp.add_argument("--out", default="docs/api/openapi.json")
     args = parser.parse_args(argv)
@@ -165,6 +195,21 @@ def run_cli(argv: Sequence[str] | None = None, *, admin_url: str | None = None) 
         print(
             f"purge-idempotency: deleted {purge_idempotency(get_settings().migration_database_url)}"
         )
+    elif args.command == "rotate-kek":
+        from sqlalchemy.exc import SQLAlchemyError
+
+        from gojeta.common.config import get_settings
+        from gojeta.control_plane.secrets.store import SecretDecryptError, SecretStoreConfigError
+
+        try:
+            count = rotate_kek(get_settings().migration_database_url)
+        except SecretStoreConfigError as e:
+            print(f"rotate-kek failed: {e}", file=sys.stderr)
+            return 1
+        except (SecretDecryptError, SQLAlchemyError) as e:  # class name only, never the message
+            print(f"rotate-kek failed: {type(e).__name__}", file=sys.stderr)
+            return 1
+        print(f"rotate-kek: re-encrypted {count}")
     elif args.command == "export-openapi":
         export_openapi(args.out)
         print(f"export-openapi: wrote {args.out}")
