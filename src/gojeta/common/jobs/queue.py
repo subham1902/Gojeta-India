@@ -29,6 +29,10 @@ DEAD_STREAM = "jobs:dead"
 RESULTS_STREAM = "results"
 JOB_TYPES: tuple[str, ...] = get_args(JobType)  # fixed list: never a stream pattern
 _CLAIM_BATCH = 10
+# redis-py 8 applies a ~5 s read timeout when none is set, which breaks longer blocking reads.
+# Blocking reads are capped below the socket timeout.
+SOCKET_TIMEOUT_S = 30
+MAX_BLOCK_MS = 20_000
 
 ResultMeta = dict[str, str]  # job_id, job_type, organisation_id (untrusted routing fields)
 
@@ -87,7 +91,12 @@ class RedisStreamsQueue:
     def from_url(
         cls, url: str, *, idle_ms: int = 300_000, max_deliveries: int = 3
     ) -> "RedisStreamsQueue":
-        client: redis.Redis = redis.Redis.from_url(url, decode_responses=True)
+        client: redis.Redis = redis.Redis.from_url(
+            url,
+            decode_responses=True,
+            socket_timeout=SOCKET_TIMEOUT_S,
+            socket_connect_timeout=5,
+        )
         return cls(client, idle_ms=idle_ms, max_deliveries=max_deliveries)
 
     # -- setup ------------------------------------------------------------------------------
@@ -151,7 +160,9 @@ class RedisStreamsQueue:
                     return claimed
         # 2. New entries.
         streams = {_job_stream(t): ">" for t in JOB_TYPES}
-        resp = self._r.xreadgroup(WORKER_GROUP, consumer, streams, count=1, block=max(block_ms, 1))
+        resp = self._r.xreadgroup(
+            WORKER_GROUP, consumer, streams, count=1, block=min(max(block_ms, 1), MAX_BLOCK_MS)
+        )
         for stream, messages in resp or []:
             for entry_id, fields in messages:
                 claimed = self._build(stream, entry_id, 1, fields)
@@ -262,7 +273,7 @@ class RedisStreamsQueue:
                 consumer,
                 {RESULTS_STREAM: ">"},
                 count=_CLAIM_BATCH,
-                block=max(block_ms, 1),
+                block=min(max(block_ms, 1), MAX_BLOCK_MS),
             )
             for _stream, messages in resp or []:
                 raw.extend(messages)

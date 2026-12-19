@@ -1,3 +1,34 @@
+# Local stack (M4 Task 7). Values come from .env (copy .env.example; never commit .env).
+#
+# Networks:
+#   data    internal: postgres, api, ingestor, scheduler
+#   queue   internal: redis, api, ingestor, scheduler, worker
+#   egress  worker only: outbound HTTPS to authorised targets
+#   edge    postgres, redis, api: port publishing to 127.0.0.1 only (Docker cannot publish
+#           ports from internal networks). The worker is not on it.
+# The worker never joins `data` and gets no database settings.
+# Published ports bind to 127.0.0.1 only.
+
+x-image: &image
+  image: gojeta:dev
+  build:
+    context: .
+    dockerfile: infrastructure/docker/Dockerfile
+
+# Every control-plane process: the RLS-bound app role (never the owner or admin URL).
+x-control-plane-env: &control-plane-env
+  DATABASE_URL: postgresql+psycopg://gojeta_app:${GOJETA_APP_DB_PASSWORD:?set in .env}@postgres:5432/${POSTGRES_DB:-gojeta}
+  GOJETA_API_KEY_PEPPER: ${GOJETA_API_KEY_PEPPER:?set in .env}
+  GOJETA_ENV: ${GOJETA_ENV:-dev}
+
+# Only processes that dispatch jobs (api, scheduler): secret store and job signing keys.
+x-dispatch-env: &dispatch-env
+  <<: *control-plane-env
+  GOJETA_SECRET_KEK: ${GOJETA_SECRET_KEK:-}
+  GOJETA_JOB_SIGNING_KEY: ${GOJETA_JOB_SIGNING_KEY:-}
+  GOJETA_JOB_SIGNING_KEY_ID: ${GOJETA_JOB_SIGNING_KEY_ID:-}
+  GOJETA_WORKER_JOB_PUBLIC_KEY: ${GOJETA_WORKER_JOB_PUBLIC_KEY:-}
+
 services:
   postgres:
     image: postgres:16
@@ -5,20 +36,97 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-gojeta}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in .env}
       POSTGRES_DB: ${POSTGRES_DB:-gojeta}
-    ports: ["${POSTGRES_PORT:-5432}:5432"]
+    ports: ["127.0.0.1:${POSTGRES_PORT:-5432}:5432"]
+    networks: [data, edge]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-gojeta}"]
       interval: 5s
       timeout: 3s
       retries: 10
     volumes: [pgdata:/var/lib/postgresql/data]
+
   redis:
     image: redis:7
-    ports: ["6379:6379"]
+    user: redis
+    entrypoint: ["/bin/sh", "/etc/redis/entrypoint.sh"]
+    environment:
+      REDIS_ADMIN_PASSWORD: ${REDIS_ADMIN_PASSWORD:?set in .env}
+      REDIS_API_PASSWORD: ${REDIS_API_PASSWORD:?set in .env}
+      REDIS_SCHEDULER_PASSWORD: ${REDIS_SCHEDULER_PASSWORD:?set in .env}
+      REDIS_INGESTOR_PASSWORD: ${REDIS_INGESTOR_PASSWORD:?set in .env}
+      REDIS_WORKER_PASSWORD: ${REDIS_WORKER_PASSWORD:?set in .env}
+    volumes:
+      - ./infrastructure/redis/users.acl.template:/etc/redis/users.acl.template:ro
+      - ./infrastructure/redis/entrypoint.sh:/etc/redis/entrypoint.sh:ro
+    ports: ["127.0.0.1:${REDIS_PORT:-6379}:6379"]
+    networks: [queue, edge]
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_API_PASSWORD\" redis-cli --user api ping | grep -q PONG"]
       interval: 5s
       timeout: 3s
       retries: 10
+
+  api:
+    <<: *image
+    command: ["uvicorn", "gojeta.api.app:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      <<: *dispatch-env
+      REDIS_URL: redis://api:${REDIS_API_PASSWORD}@redis:6379/0
+    ports: ["127.0.0.1:${API_PORT:-8000}:8000"]
+    networks: [data, queue, edge]
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+
+  ingestor:
+    <<: *image
+    command: ["python", "-m", "gojeta.control_plane.jobs.ingestor"]
+    environment:
+      <<: *control-plane-env
+      REDIS_URL: redis://ingestor:${REDIS_INGESTOR_PASSWORD}@redis:6379/0
+    networks: [data, queue]
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+
+  scheduler:
+    <<: *image
+    command: ["python", "-m", "gojeta.control_plane.scheduler"]
+    environment:
+      <<: *dispatch-env
+      REDIS_URL: redis://scheduler:${REDIS_SCHEDULER_PASSWORD}@redis:6379/0
+    networks: [data, queue]
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+
+  worker:
+    <<: *image
+    command: ["python", "-m", "gojeta.execution.worker"]
+    # Only what the worker needs: no env_file, so no database settings can leak in.
+    environment:
+      REDIS_URL: redis://worker:${REDIS_WORKER_PASSWORD}@redis:6379/0
+      GOJETA_JOB_VERIFY_KEYS: ${GOJETA_JOB_VERIFY_KEYS:?set in .env (gen-job-keys)}
+      GOJETA_WORKER_JOB_PRIVATE_KEY: ${GOJETA_WORKER_JOB_PRIVATE_KEY:?set in .env (gen-job-keys)}
+      GOJETA_ENV: ${GOJETA_ENV:-dev}
+    user: "10001:10001"
+    read_only: true
+    tmpfs: ["/tmp:size=64m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    cpus: 1.0
+    networks: [queue, egress]
+    depends_on:
+      redis: {condition: service_healthy}
+
+networks:
+  data:
+    internal: true
+  queue:
+    internal: true
+  egress: {}
+  edge: {}
+
 volumes:
   pgdata:

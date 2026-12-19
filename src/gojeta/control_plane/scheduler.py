@@ -181,7 +181,9 @@ def main() -> None:  # pragma: no cover - process entry point
 
     logging.basicConfig(level=logging.INFO)
     settings = get_settings()
-    client = redis.Redis.from_url(settings.redis_url, decode_responses=True)
+    client = redis.Redis.from_url(
+        settings.redis_url, decode_responses=True, socket_timeout=10, socket_connect_timeout=5
+    )
     dispatcher = Dispatcher.from_settings(
         settings,
         queue=RedisStreamsQueue(client),
