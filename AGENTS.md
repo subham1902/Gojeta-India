@@ -58,10 +58,10 @@ Python package: `src/gojeta/`. Web: `apps/web/`. Migrations: `infrastructure/mig
 - A test can only pass by weakening a security control.
 
 ## 8. Current state and next steps (handoff; OVERWRITE this section after every step, never append)
-_Last updated: 19 Dec 2026, after M4 task 5._
+_Last updated: 19 Dec 2026, after M4 task 5 review fixes (69b0e88)._
 
 - **Milestone:** M4 (execution skeleton, authorisations, connector lifecycle). Tasks 1-5 of 10 done. Plan: `docs/plan/milestones/M04-execution-skeleton.md` (its "Pre-flight review amendments" are binding; per-task deviations are under "Deviations from ROADMAP").
-- **Branches:** `claude/m04-execution-skeleton` (draft PR #10). Work directly on it, or open a PR into it. Task 5 is PR #12 from `claude/project-thread-dgae0j`; merge it before starting task 6.
+- **Branches:** `claude/m04-execution-skeleton` (draft PR #10). Work directly on it, or open a PR into it. Task 5 (PR #12) is merged and its review fixes are in 69b0e88: 2 s Redis socket timeouts in the worker, `with_url_guard` composes (it can only narrow), slot accounting in Lua, and budget exhaustion reported as `limit_exceeded`.
 - **Built so far:** job protocol and grants (`common/jobs`), Redis Streams queue, authorisations, connectors API and dispatcher (`control_plane/connectors`, `control_plane/jobs/dispatcher.py`: `record_job` then `Dispatcher.dispatch` after commit; every covered validate clears a `suspended` kill-switch marker before resolving the credential, b42c68a), and the worker (`execution/worker.py`: verify, nonce, kill switches, single-use grant, concurrency slot, `AuthorisedLimitGuard`, allowlist URL guard via `SafeHttpClient.with_url_guard`, scrubbed results on the `results` stream).
 - **Next task: 6, result ingestor + health scheduler.** Consume `results` with `RedisStreamsQueue.read_results`; apply each result in one `tenant_transaction` (`UPDATE connector_jobs ... WHERE status='issued' RETURNING`, then lock the connector, then `lifecycle.next_status`); `job_ok` only if `validation.ok` and the type's `required_capabilities` are present; discard on revoked connector or authorisation; expiry sweep for `issued` jobs past `expires_at + 60 s`. Scheduler: migration 0007 `SECURITY DEFINER` lookup, then `record_job` + `dispatch` with an `actor_type="service"` context. End-to-end test through `tests/worker_proc.py`.
 - **Then:** 7 (containers and network isolation), 8 (Anthropic connector with a keyless live probe: owner decision, no API key), 9 (metrics), 10 (docs and exit).
