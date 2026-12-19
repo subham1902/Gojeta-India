@@ -968,3 +968,40 @@ def test_httpx_and_httpcore_do_not_log_request_urls_at_info(
     ]
     assert leaked == []
     assert "Q-SENTINEL" not in caplog.text
+
+
+# --------------------------------------------------------------------- URL guard (M4)
+
+
+def test_url_guard_runs_before_every_hop_and_survives_with_limits() -> None:
+    seen: list[str] = []
+
+    async def app(scope: Any, receive: Any, send: Any) -> None:
+        host = dict(scope["headers"])[b"host"].decode()
+        seen.append(host)
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 302,
+                "headers": [(b"location", b"https://b.example/next")],
+            }
+        )
+        await send({"type": "http.response.body", "body": b""})
+
+    guarded: list[str] = []
+
+    def guard(url: str) -> None:
+        guarded.append(url)
+        if "b.example" in url:
+            raise TargetNotAllowedError("outside authorised scope")
+
+    resolver = StubResolver({"a.example": [PUBLIC], "b.example": [PUBLIC2]})
+    client = (
+        SafeHttpClient.for_cloud(resolver=resolver, transport=httpx.ASGITransport(app=app))
+        .with_url_guard(guard)
+        .with_limits(read_timeout_s=5)
+    )
+    with pytest.raises(TargetNotAllowedError):
+        run(client.request("GET", "https://a.example/start"))
+    assert seen == ["a.example"]  # b.example was refused before DNS or connect
+    assert guarded == ["https://a.example/start", "https://b.example/next"]

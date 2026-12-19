@@ -8,7 +8,7 @@ Update this file in every PR. Status values: `done`, `in progress`, `next`, `pla
 | M1 | Repo hardening and enforced boundaries | done | none (recorded in ROADMAP) | #1 |
 | M2 | Tenancy kernel | done | [M02-tenancy-kernel.md](milestones/M02-tenancy-kernel.md) | #1, #2 |
 | M3 | Connector contract, secrets, safe egress, LLM connector | **done** (secret-storage decision recorded in [G-ADR-023](../adr/G-ADR-023.md)) | [M03-connectors-secrets-egress.md](milestones/M03-connectors-secrets-egress.md) | [#8](https://github.com/subham1902/Gojeta-India/pull/8) (plan), [#9](https://github.com/subham1902/Gojeta-India/pull/9) (implementation) |
-| M4 | Execution skeleton, authorisations, connector lifecycle | **in progress**: tasks 1-4 of 10 done (queue decided: [G-ADR-024](../adr/G-ADR-024.md)) | [M04-execution-skeleton.md](milestones/M04-execution-skeleton.md) | [#10](https://github.com/subham1902/gojeta-india/pull/10) |
+| M4 | Execution skeleton, authorisations, connector lifecycle | **in progress**: tasks 1-5 of 10 done (queue decided: [G-ADR-024](../adr/G-ADR-024.md)) | [M04-execution-skeleton.md](milestones/M04-execution-skeleton.md) | [#10](https://github.com/subham1902/gojeta-india/pull/10) |
 | M5 | Unified AI system registry | planned | to be written | |
 | M6 | Assessments and execution engine | planned (needs G-ADR-022 decided) | to be written | |
 | M7 | Findings, evidence, reports: Slice A | planned (needs object-storage decision) | to be written | |
@@ -22,13 +22,14 @@ Update this file in every PR. Status values: `done`, `in progress`, `next`, `pla
 | M15 | Continuous assurance | planned | to be written | |
 | M16 | Enterprise expansion | planned | to be written | |
 
-## Last verified state (19 Dec 2026, M4 task 4, branch `claude/project-thread-dgae0j` on top of `claude/m04-execution-skeleton`)
-- `ruff check .`: pass; `ruff format --check .`: 158 files formatted. `mypy` (strict): no issues in 65 source files. `lint-imports`: 5 contracts kept, 0 broken. `pytest` (with `GOJETA_REQUIRE_DB=1`): 814 passed, 1 warning.
+## Last verified state (19 Dec 2026, M4 task 5, branch `claude/project-thread-dgae0j` on top of `claude/m04-execution-skeleton`)
+- `ruff check .`: pass; `ruff format --check .`: 163 files formatted. `mypy` (strict): no issues in 66 source files. `lint-imports`: 5 contracts kept, 0 broken. `pytest` (with `GOJETA_REQUIRE_DB=1`): 840 passed, 1 warning.
 - Alembic upgrade head, downgrade base, upgrade head against Postgres 16: pass (head is 0006).
 - Web: lint, typecheck and build pass. `docs/api/openapi.json` regenerated and matches the app.
 
 ## Open issues (M4, so far)
-- Connector results are not ingested yet (Task 6): a dispatched validate job leaves the connector in `validating` until the ingestor and its expiry sweep exist.
+- Connector results are not ingested yet (Task 6): the worker posts results on the `results` stream, but a connector stays in `validating` until the ingestor and its expiry sweep exist.
+- The worker's `AuthorisedLimitGuard` uses synchronous Redis calls inside the event loop (one job per worker process, so they block only that job).
 - A failed revoke commit after the Redis write leaves a `revoked` kill-switch marker on a live connector; it fails safe (the worker refuses its jobs) but needs an operator to clear it.
 
 ## Open issues (M3)

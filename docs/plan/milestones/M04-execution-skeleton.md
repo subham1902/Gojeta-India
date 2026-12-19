@@ -380,7 +380,7 @@ An opus review of this plan (19 Dec 2026) found 6 Critical and 16 Important issu
 - **Rejected jobs:** they are acked and a `failed` result is posted with `error_code = rejection reason`. `bad_signature` and `unknown_key` jobs post no result with tenant data. They go to `jobs:dead` with reason only, because the envelope cannot be trusted.
 - **Logging:** the worker never logs envelopes, configs or results, only `job_id`, `job_type` and the outcome.
 
-- [ ] **Step 1: Write failing tests:**
+- [x] **Step 1: Write failing tests:**
   - Integration (in-process `Worker` with an `http_factory` wired to the fake target through `httpx.ASGITransport`):
     - `test_validate_job_success_posts_scrubbed_result`
     - `test_invalid_key_job_fails_with_auth_error`
@@ -394,10 +394,10 @@ An opus review of this plan (19 Dec 2026) found 6 Critical and 16 Important issu
     - Enqueue a tampered job: it is dead-lettered, and no result carries tenant data.
     - Enqueue a valid `connector.validate` job whose base URL is `https://127.0.0.1/v1`: the result is `failed` with `error_code="TargetNotAllowed"`. This proves the real process runs SafeHttpClient's policy without any outbound connection.
     - `test_worker_refuses_database_env`.
-- [ ] **Step 2: Run.** Expected: FAIL.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** the new tests and the gates (lint-imports: `gojeta.execution` imports only `common` and `connectors`). Expected: PASS.
-- [ ] **Step 5: Commit** `M4.5: isolated job worker`
+- [x] **Step 2: Run.** Expected: FAIL.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** the new tests and the gates (lint-imports: `gojeta.execution` imports only `common` and `connectors`). Expected: PASS.
+- [x] **Step 5: Commit** `M4.5: isolated job worker`
 
 ---
 
@@ -658,6 +658,11 @@ An opus review of this plan (19 Dec 2026) found 6 Critical and 16 Important issu
   - The idempotency hash replaces a body's `credential` with an HMAC-SHA256 under the pepper (implemented, not just recorded).
   - `PATCH /v1/connectors/{id}` is not keyed by `Idempotency-Key` (it is naturally idempotent); the connector POSTs are.
   - `POST /v1/connectors/{id}/revoke` takes an optional `{reason}`. A missing job signing key gives 503 on validate and leaves the connector unchanged.
+- Task 5 (implementation notes):
+  - The allowlist check runs in the HTTP client, not in `charge_request()` (which has no URL): `SafeHttpClient.with_url_guard(guard)` calls the guard before every hop, redirects included, before DNS. `AuthorisedLimitGuard.charge_request()` covers validity, windows, the per-minute rate and the cumulative Redis budgets.
+  - A **replayed** job (different entry, same nonce) and a **reused grant** are dead-lettered with no result. Posting a `failed` result for them would let anyone who can replay a job overwrite the genuine job's outcome. A redelivered entry (same nonce marker) still posts `worker_lost`.
+  - The real-process end-to-end test serves the fake target through `httpx.ASGITransport` inside the subprocess (`tests/worker_proc.py`) instead of uvicorn over TLS: allowlist entries carry no port, so a loopback TLS server on a random port could never be covered. TLS pinning stays covered by `tests/security/test_ssrf.py`.
+  - Extra worker error codes: `unsupported_connector_type`, `invalid_config`, `deadline_exceeded`, `worker_error`.
 - `test.execute` jobs are defined in the protocol, but the worker answers them `unsupported_job_type` until M6.
 
 ## Exit checklist (ROADMAP M4)
