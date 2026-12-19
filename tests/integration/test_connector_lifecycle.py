@@ -1,7 +1,9 @@
 """End-to-end connector lifecycle (M4 Task 6): API -> dispatcher -> worker -> ingestor."""
 
 import threading
+from typing import Any
 
+import pytest
 from helpers import MintOrg
 from lifecycle_factory import (
     RESULTS_STREAM,
@@ -258,6 +260,8 @@ def test_concurrent_revoke_and_result_never_leaves_revoked(world: World) -> None
         assert _race(world, cid) == []
         world.ingestor.ingest_once(10)  # anything left pending
         assert world.get(cid)["status"] == "revoked"
+        (job,) = world.jobs(cid)
+        assert job.status in ("completed", "discarded")
 
 
 # ---------------------------------------------------------------- expiry sweep
@@ -292,3 +296,113 @@ def test_job_within_grace_is_not_swept(world: World) -> None:
     world.ingestor.ingest_once(10)
     assert world.jobs(cid)[0].status == "issued"
     assert world.get(cid)["status"] == "validating"
+
+
+# ---------------------------------------------------------------- review fixes
+
+
+def _expire(w: World, job_id: str) -> None:
+    w.sql(
+        "UPDATE connector_jobs SET issued_at = now() - interval '20 minutes',"
+        " expires_at = now() - interval '2 minutes' WHERE id = :j",
+        j=job_id,
+    )
+
+
+def test_result_with_nul_in_organisation_id_is_dropped_on_first_read(world: World) -> None:
+    cid, _ = setup_connector(world)
+    validate(world, cid)
+    (job,) = world.jobs(cid)
+    post_result(world, job.id, "connector.validate", org="org_\x00bad")
+    post_result(world, "job_\x00bad", "connector.validate")
+    assert world.ingestor.ingest_once(10) == 2
+    assert world.ingestor.metrics["invalid_result"] == 2
+    assert world.ingestor.metrics["error"] == 0
+    assert stream_results(world) == []
+    assert world.jobs(cid)[0].status == "issued"
+
+
+def test_result_whose_apply_always_raises_is_dropped_after_cap(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cid, _ = setup_connector(world)
+    validate(world, cid)
+    (job,) = world.jobs(cid)
+    post_result(world, job.id, "connector.validate", result={"validation": "yes"})
+
+    def boom(*_a: object, **_k: object) -> None:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(world.ingestor, "apply", boom)
+    world.env.queue._idle_ms = 0  # type: ignore[attr-defined]  # redeliver immediately
+    for _ in range(3):
+        world.ingestor.ingest_once(10)
+        assert len(stream_results(world)) == 1  # still pending
+    world.ingestor.ingest_once(10)  # 4th delivery exceeds the cap
+    assert stream_results(world) == []
+    assert world.ingestor.metrics["dropped_poison"] == 1
+
+
+def test_one_failing_expired_job_does_not_stall_the_sweep(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cid1, _ = setup_connector(world)
+    validate(world, cid1)
+    cid2, _ = setup_connector(world)
+    validate(world, cid2)
+    (j1,) = world.jobs(cid1)
+    (j2,) = world.jobs(cid2)
+    _expire(world, j1.id)
+    _expire(world, j2.id)
+    orig = world.ingestor._lock_connector
+
+    def flaky(conn: Any, org: str, connector_id: str) -> Any:
+        if connector_id == cid1:
+            raise RuntimeError("boom")
+        return orig(conn, org, connector_id)
+
+    monkeypatch.setattr(world.ingestor, "_lock_connector", flaky)
+    assert world.ingestor.sweep_expired() == 1
+    assert world.ingestor.metrics["sweep_job_error"] == 1
+    assert world.jobs(cid1)[0].status == "issued"
+    assert world.jobs(cid2)[0].status == "failed"
+    assert world.get(cid2)["status"] == "failed"
+
+
+def test_late_result_after_sweep_is_a_noop_duplicate(world: World) -> None:
+    cid, _ = setup_connector(world)
+    validate(world, cid)
+    (job,) = world.jobs(cid)
+    _expire(world, job.id)
+    world.ingestor.sweep_expired()
+    before = world.get(cid)
+    post_result(
+        world,
+        job.id,
+        "connector.validate",
+        result={
+            "validation": {"ok": True, "checks": [], "message": None},
+            "capabilities": ["chat"],
+        },
+    )
+    assert world.ingestor.ingest_once(10) == 1
+    assert world.ingestor.metrics["duplicate"] == 1
+    after = world.get(cid)
+    assert (after["status"], after["status_reason"]) == (before["status"], before["status_reason"])
+    assert (world.jobs(cid)[0].status, world.jobs(cid)[0].error_code) == (
+        "failed",
+        "expired_no_result",
+    )
+
+
+def test_expired_health_job_counts_as_health_failure(world: World) -> None:
+    cid, aid = setup_connector(world)
+    activate(world, cid)
+    job_id = issue_health_job(world, cid, aid)
+    _expire(world, job_id)
+    assert world.ingestor.sweep_expired() == 1
+    c = world.get(cid)
+    assert (c["status"], c["consecutive_health_failures"]) == ("active", 1)
+    assert c["last_health"]["detail"] == "expired_no_result"
+    job = next(j for j in world.jobs(cid) if j.id == job_id)
+    assert (job.status, job.error_code) == ("failed", "expired_no_result")

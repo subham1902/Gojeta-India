@@ -52,6 +52,9 @@ from gojeta.control_plane.db import system_transaction, tenant_transaction
 logger = logging.getLogger("gojeta.control_plane.ingestor")
 
 HEALTH_FAILURE_THRESHOLD = 3
+MAX_RESULT_DELIVERIES = 3
+_ORG_ID = re.compile(r"org_[0-9A-HJKMNP-TV-Z]{26}")
+_JOB_ID = re.compile(r"job_[0-9A-HJKMNP-TV-Z]{26}")
 _UNSAFE = re.compile(r"[^A-Za-z0-9_.:-]")
 
 Outcome = Literal["applied", "discarded", "duplicate", "unknown_job", "invalid_result"]
@@ -62,6 +65,7 @@ class ResultQueue(Protocol):
         self, consumer: str, block_ms: int
     ) -> list[tuple[str, JobResult, ResultMeta]]: ...
     def ack_result(self, entry_id: str) -> None: ...
+    def result_deliveries(self, entry_id: str) -> int: ...
 
 
 def service_context(org_id: str, actor_id: str) -> RequestContext:
@@ -130,7 +134,21 @@ class ResultIngestor:
                 outcome = self.apply(result, meta)
             except Exception:  # noqa: BLE001 - leave it pending; XAUTOCLAIM redelivers it
                 self.metrics["error"] += 1
-                logger.error("could not apply result", extra={"job_id": result.job_id[:40]})
+                try:
+                    deliveries = self.queue.result_deliveries(entry_id)
+                except Exception:  # noqa: BLE001
+                    deliveries = 0
+                if deliveries > MAX_RESULT_DELIVERIES:
+                    # Poison backstop: never loop on an entry forever. Log only the entry id.
+                    self.metrics["dropped_poison"] += 1
+                    logger.error(
+                        "dropping result after repeated failures",
+                        extra={"entry_id": entry_id, "reason": "apply_failed"},
+                    )
+                    self.queue.ack_result(entry_id)
+                    handled += 1
+                else:
+                    logger.error("could not apply result", extra={"entry_id": entry_id})
                 continue
             self.metrics[outcome] += 1
             self.queue.ack_result(entry_id)
@@ -149,7 +167,11 @@ class ResultIngestor:
     # -- one result -------------------------------------------------------------------------
     def apply(self, result: JobResult, meta: ResultMeta) -> Outcome:
         org = meta.get("organisation_id", "")
-        if not org or meta.get("job_id") != result.job_id:
+        if (
+            not _ORG_ID.fullmatch(org)
+            or not _JOB_ID.fullmatch(result.job_id)
+            or meta.get("job_id") != result.job_id
+        ):
             return "invalid_result"
         now = self.clock()
         with tenant_transaction(org, engine=self.engine) as conn:
@@ -361,54 +383,61 @@ class ResultIngestor:
             ids = list(conn.execute(text("SELECT * FROM ingestor_list_expired_jobs()")))
         swept = 0
         for org, job_id in ids:
-            with tenant_transaction(org, engine=self.engine) as conn:
-                job = conn.execute(
-                    text(
-                        "UPDATE connector_jobs SET status = 'failed',"
-                        " error_code = 'expired_no_result', completed_at = now()"
-                        " WHERE id = :j AND organisation_id = :o AND status = 'issued'"
-                        " AND expires_at < now() - interval '60 seconds'"
-                        " RETURNING id, connector_id, job_type, issued_at"
-                    ),
-                    {"j": job_id, "o": org},
-                ).first()
-                if job is None:
-                    continue
-                swept += 1
-                self.metrics["expired"] += 1
-                ctx = service_context(org, "ingestor")
-                connector = self._lock_connector(conn, org, job.connector_id)
-                status = Status(connector.status)
-                if (
-                    job.job_type == "connector.validate"
-                    and status is Status.validating
-                    and not _superseded(conn, org, job)
-                ):
-                    new = next_status(status, Event.job_failed)
-                    conn.execute(
-                        text(
-                            "UPDATE connectors SET status = :s,"
-                            " status_reason = 'expired_no_result', updated_at = now()"
-                            " WHERE id = :c AND organisation_id = :o"
-                        ),
-                        {"s": new.value, "c": connector.id, "o": org},
-                    )
-                    self._audit(
-                        conn, ctx, "connector.validation_failed", connector.id, "error", job.id,
-                        reason="expired_no_result",
-                    )  # fmt: skip
-                elif job.job_type == "connector.health" and status in (
-                    Status.active,
-                    Status.degraded,
-                ):
-                    health = {
-                        "status": "unreachable",
-                        "latency_ms": None,
-                        "detail": "expired_no_result",
-                        "checked_at": self.clock().isoformat(),
-                    }
-                    self.record_health_failure(conn, ctx, job.id, connector, health)
+            try:
+                swept += self._sweep_one(org, job_id)
+            except Exception:  # noqa: BLE001 - one bad job must not stall the rest
+                self.metrics["sweep_job_error"] += 1
+                logger.error("expiry sweep failed for job", extra={"job_id": str(job_id)[:40]})
         return swept
+
+    def _sweep_one(self, org: str, job_id: str) -> int:
+        with tenant_transaction(org, engine=self.engine) as conn:
+            job = conn.execute(
+                text(
+                    "UPDATE connector_jobs SET status = 'failed',"
+                    " error_code = 'expired_no_result', completed_at = now()"
+                    " WHERE id = :j AND organisation_id = :o AND status = 'issued'"
+                    " AND expires_at < now() - interval '60 seconds'"
+                    " RETURNING id, connector_id, job_type, issued_at"
+                ),
+                {"j": job_id, "o": org},
+            ).first()
+            if job is None:
+                return 0
+            ctx = service_context(org, "ingestor")
+            connector = self._lock_connector(conn, org, job.connector_id)
+            status = Status(connector.status)
+            if (
+                job.job_type == "connector.validate"
+                and status is Status.validating
+                and not _superseded(conn, org, job)
+            ):
+                new = next_status(status, Event.job_failed)
+                conn.execute(
+                    text(
+                        "UPDATE connectors SET status = :s,"
+                        " status_reason = 'expired_no_result', updated_at = now()"
+                        " WHERE id = :c AND organisation_id = :o"
+                    ),
+                    {"s": new.value, "c": connector.id, "o": org},
+                )
+                self._audit(
+                    conn, ctx, "connector.validation_failed", connector.id, "error", job.id,
+                    reason="expired_no_result",
+                )  # fmt: skip
+            elif job.job_type == "connector.health" and status in (
+                Status.active,
+                Status.degraded,
+            ):
+                health = {
+                    "status": "unreachable",
+                    "latency_ms": None,
+                    "detail": "expired_no_result",
+                    "checked_at": self.clock().isoformat(),
+                }
+                self.record_health_failure(conn, ctx, job.id, connector, health)
+        self.metrics["expired"] += 1
+        return 1
 
     # -- helpers ----------------------------------------------------------------------------
     @staticmethod

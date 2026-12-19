@@ -291,6 +291,11 @@ class RedisStreamsQueue:
             out.append((entry_id, result, meta))
         return out
 
+    def result_deliveries(self, entry_id: str) -> int:
+        """Times this results entry was delivered to a consumer (XPENDING); 0 if unknown."""
+        rows = self._r.xpending_range(RESULTS_STREAM, INGESTOR_GROUP, entry_id, entry_id, 1)
+        return int(rows[0]["times_delivered"]) if rows else 0
+
     def ack_result(self, entry_id: str) -> None:
         pipe = self._r.pipeline()
         pipe.xack(RESULTS_STREAM, INGESTOR_GROUP, entry_id)
