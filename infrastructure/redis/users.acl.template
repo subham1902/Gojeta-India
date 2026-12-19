@@ -1,0 +1,14 @@
+# Redis ACL for the Compose stack (M4 Task 7). entrypoint.sh drops comment lines and replaces
+# each #@NAME@ with the SHA-256 of a password from the environment. default is disabled.
+user default off
+# Host-side tooling and the test suite only (published on 127.0.0.1). Never give it to a service.
+user admin on #@ADMIN@ ~* &* +@all
+# API: enqueue jobs, set and clear kill-switch markers, set authorisation revocation markers.
+user api on #@API@ resetchannels ~jobs:* ~results ~killswitch:* ~revoked:* -@all +ping +client|setinfo +client|setname +xadd +xgroup|create +xlen +set +get +del +eval
+# Scheduler: enqueue health jobs (dispatcher). No revocation markers.
+user scheduler on #@SCHEDULER@ resetchannels ~jobs:* ~results ~killswitch:* -@all +ping +client|setinfo +client|setname +xadd +xgroup|create +xlen +set +get +del +eval
+# Ingestor: consume results.
+user ingestor on #@INGESTOR@ resetchannels ~jobs:* ~results -@all +ping +client|setinfo +client|setname +xgroup|create +xautoclaim +xreadgroup +xack +xdel +xlen
+# Worker: consume jobs, post results and dead letters, single-use markers, limit counters.
+# Kill-switch and revocation keys are read-only (%R); no DEL, KEYS, CONFIG or FLUSH*.
+user worker on #@WORKER@ resetchannels ~jobs:* ~results ~nonce:* ~grant:* ~limits:* %R~killswitch:* %R~revoked:* -@all +ping +client|setinfo +client|setname +xgroup|create +xadd +xautoclaim +xreadgroup +xack +xdel +xpending +xlen +set +get +mget +incr +incrby +decr +expire +eval

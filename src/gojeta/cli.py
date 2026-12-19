@@ -211,19 +211,19 @@ def run_cli(argv: Sequence[str] | None = None, *, admin_url: str | None = None) 
         )
         print("db-bootstrap: ok")
     elif args.command == "purge-idempotency":
-        from gojeta.common.config import get_settings
+        from gojeta.common.config import get_settings, require_migration_url
 
         print(
-            f"purge-idempotency: deleted {purge_idempotency(get_settings().migration_database_url)}"
+            f"purge-idempotency: deleted {purge_idempotency(require_migration_url(get_settings()))}"
         )
     elif args.command == "rotate-kek":
         from sqlalchemy.exc import SQLAlchemyError
 
-        from gojeta.common.config import get_settings
+        from gojeta.common.config import get_settings, require_migration_url
         from gojeta.control_plane.secrets.store import SecretDecryptError, SecretStoreConfigError
 
         try:
-            count = rotate_kek(get_settings().migration_database_url)
+            count = rotate_kek(require_migration_url(get_settings()))
         except SecretStoreConfigError as e:
             print(f"rotate-kek failed: {e}", file=sys.stderr)
             return 1

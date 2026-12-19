@@ -33,8 +33,8 @@ tests/               unit, integration, contract, security, tenant_isolation, en
 
 ## Local setup
 ```bash
-cp .env.example .env                    # set local passwords (DB admin, owner, app, API key pepper)
-docker compose up -d                    # postgres + redis
+cp .env.example .env                    # set local passwords (DB, API key pepper, REDIS_*_PASSWORD)
+docker compose up -d postgres redis     # Redis runs with per-service ACL users; see .env.example
 python -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev]"
 python -m gojeta.cli db-bootstrap       # create gojeta_owner / gojeta_app roles (uses DATABASE_ADMIN_URL)
@@ -42,6 +42,17 @@ alembic upgrade head                    # runs as gojeta_owner (MIGRATION_DATABA
 uvicorn gojeta.api.app:app --reload     # http://localhost:8000/v1/health/ready, docs at /v1/docs
 pnpm install && pnpm --filter web dev   # http://localhost:3000
 ```
+
+## Running the full stack (M4)
+One image (`infrastructure/docker/Dockerfile`) runs four services: `api`, `worker`, `ingestor` and `scheduler`.
+```bash
+python -m gojeta.cli gen-job-keys >> .env   # job signing and worker grant keys (untracked .env only)
+# also set GOJETA_SECRET_KEK and the five REDIS_*_PASSWORD values in .env
+docker compose up -d postgres redis
+python -m gojeta.cli db-bootstrap && alembic upgrade head   # from the host; services never get the owner URL
+docker compose up -d --build api worker ingestor scheduler
+```
+The worker joins only the `queue` and `egress` networks and has no database settings, runs as uid 10001 with a read-only root filesystem, and has no capabilities. Ports bind to 127.0.0.1. Check the isolation with `GOJETA_COMPOSE_TEST=1 pytest -m compose tests/security/test_compose_isolation.py`; deployment requirements are in [docs/operations/worker-isolation.md](docs/operations/worker-isolation.md).
 
 ## Bootstrapping a dev org
 After `alembic upgrade head`, create an organisation and its first API key:

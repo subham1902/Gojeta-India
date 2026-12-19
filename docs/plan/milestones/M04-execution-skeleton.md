@@ -508,10 +508,10 @@ An opus review of this plan (19 Dec 2026) found 6 Critical and 16 Important issu
   - Marked `compose`; skipped unless `GOJETA_COMPOSE_TEST=1`.
   - Inside the running worker container (`docker compose exec`) it asserts that `postgres:5432` does not resolve or connect, and that `169.254.169.254:80` is unreachable or refused by policy. It also asserts `id -u` is `10001`, the root filesystem is read-only (writing `/x` fails) and `DATABASE_URL` is unset.
 
-- [ ] **Step 1: Write** the isolation test and run it against the current stack. Expected: FAIL (no worker service).
-- [ ] **Step 2: Implement** the Dockerfile, Compose and the CI job.
-- [ ] **Step 3: Run** `docker compose build && docker compose up -d postgres redis worker && GOJETA_COMPOSE_TEST=1 pytest -m compose tests/security/test_compose_isolation.py`. Expected: PASS.
-- [ ] **Step 4: Commit** `M4.7: containers and worker network isolation`
+- [x] **Step 1: Write** the isolation test and run it against the current stack. Expected: FAIL (no worker service).
+- [x] **Step 2: Implement** the Dockerfile, Compose and the CI job.
+- [x] **Step 3: Run** `docker compose build && docker compose up -d postgres redis worker && GOJETA_COMPOSE_TEST=1 pytest -m compose tests/security/test_compose_isolation.py`. Expected: PASS.
+- [x] **Step 4: Commit** `M4.7: containers and worker network isolation`
 
 ---
 
@@ -674,12 +674,19 @@ An opus review of this plan (19 Dec 2026) found 6 Critical and 16 Important issu
   - Health failures 1 and 2 only count; the third applies `health_failed_third`. An expired health job counts as a failure. Recovery is audited as `connector.health_recovered` (an action not in the plan's list).
   - Capabilities are stored as `{"supported": [...]}`. Worker-supplied codes written to `status_reason` are reduced to `[A-Za-z0-9_.:-]`, at most 64 characters.
   - Metrics are in-process counters on `ResultIngestor.metrics` and `HealthScheduler.metrics` until Task 9 exposes them.
+- Task 7 (implementation notes):
+  - Postgres, Redis and the API also join a non-internal `edge` network: Docker cannot publish ports from containers that are only on internal networks. The worker is not on `edge`.
+  - Redis ACL passwords are stored as SHA-256 hashes in the rendered file (`#<hash>`), not plaintext; Redis runs as the `redis` user. ACL files allow no comments, so the entrypoint strips them. An `admin` user (`+@all`, published on 127.0.0.1 only) is for host tooling and tests; no service uses it.
+  - Per-user grants (review item C5 is not in the repo, so they were derived from the code's Redis calls): `api` and `scheduler` can write `killswitch:*` (only `api` can write `revoked:*`), `ingestor` only consumes `results`, `worker` as described in `docs/operations/worker-isolation.md`.
+  - Services get explicit environment lists, not `env_file`. `MIGRATION_DATABASE_URL` is now optional in `Settings` (`require_migration_url()` for migrations and owner CLI commands), so long-running services never receive the owner credentials.
+  - `RedisStreamsQueue.from_url` sets a 30 s socket timeout and caps blocking reads at 20 s: redis-py 8 applies a ~5 s read timeout by default, which broke the ingestor's 5 s blocking read in the container.
+  - The isolation test also checks capabilities, `no_new_privs`, writable `/tmp`, denied `SET` on `killswitch:*`/`revoked:*`, denied `DEL` from Lua, and positive grants for the `api` and `scheduler` users.
 - `test.execute` jobs are defined in the protocol, but the worker answers them `unsupported_job_type` until M6.
 
 ## Exit checklist (ROADMAP M4)
 - [x] Register, validate, activate and revoke work end to end through a real worker (Task 6 tests, Task 5 process test)
 - [x] Job tampering, expiry, replay, unknown key and revoked authorisation are rejected (`tests/security/test_job_protocol.py`, Task 6)
-- [ ] The worker cannot reach Postgres (by name, gateway or host), cannot run privileged Redis commands, and is refused the metadata IP by SafeHttpClient; it runs non-root with a read-only filesystem (`test_compose_isolation.py` in CI). Raw-socket metadata blocking is documented as a deployment control.
+- [x] The worker cannot reach Postgres (by name, gateway or host), cannot run privileged Redis commands, and is refused the metadata IP by SafeHttpClient; it runs non-root with a read-only filesystem (`test_compose_isolation.py` in CI). Raw-socket metadata blocking is documented as a deployment control.
 - [ ] No secret appears in API responses, logs, job results, dead letters or metrics (planted-secret tests in Tasks 4, 5 and 9)
 - [ ] An Anthropic connector passes the contract suite, and the keyless live probe exists, is excluded from CI and, where the owner allows it, has been run with its real output in the PR (Task 8)
 - [ ] Alembic up, down and up with head 0007; OpenAPI regenerated
