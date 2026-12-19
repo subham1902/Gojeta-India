@@ -421,7 +421,7 @@ def request_validation(
             authorisation=covering,
             job_type="connector.validate",
             now=now,
-            clear_suspend_killswitch=current is Status.suspended,
+            clear_suspend_killswitch=True,
         )
         _audit(
             conn,

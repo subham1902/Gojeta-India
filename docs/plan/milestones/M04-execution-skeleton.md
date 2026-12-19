@@ -317,7 +317,7 @@ An opus review of this plan (19 Dec 2026) found 6 Critical and 16 Important issu
   - `test_unknown_type_and_bad_config_are_422_without_echo` (planted value is not in the body).
   - `test_validate_without_authorisation_is_pending`.
   - `test_validate_with_authorisation_enqueues_signed_job` (a fake in-memory `JobQueue`; verify the signature and that the grant opens with the worker key to the credential).
-  - `test_update_in_active_is_409`, `test_config_change_resets_to_draft`.
+  - `test_update_in_active_is_409`, `test_config_change_keeps_status_and_clears_validation_state`.
   - `test_revoke_deletes_secret_and_is_terminal`.
   - `test_failed_credential_read_audit_survives` (`resolve_credential` on a tampered secret: the error audit row is visible after the exception).
   - `test_cross_tenant_connector_is_404`.

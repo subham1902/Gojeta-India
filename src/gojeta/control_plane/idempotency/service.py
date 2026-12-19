@@ -24,6 +24,9 @@ IN_PROGRESS_TIMEOUT_MINUTES = 5  # a placeholder older than this is a crashed wo
 _CLAIM_ATTEMPTS = 3
 
 
+_CREDENTIAL_DOMAIN = b"idem-credential|"
+
+
 def redact_credential(body: bytes, pepper: bytes) -> bytes:
     """Replace a top-level string ``credential`` in a JSON object body with its HMAC-SHA256
     under the pepper, so the stored request hash is not an unsalted hash of a secret (which a
@@ -37,7 +40,9 @@ def redact_credential(body: bytes, pepper: bytes) -> bytes:
         return body
     if not isinstance(doc, dict) or not isinstance(doc.get("credential"), str):
         return body
-    mac = hmac.new(pepper, doc["credential"].encode(), hashlib.sha256).hexdigest()
+    mac = hmac.new(
+        pepper, _CREDENTIAL_DOMAIN + doc["credential"].encode(), hashlib.sha256
+    ).hexdigest()
     doc["credential"] = f"hmac-sha256:{mac}"
     return json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
 

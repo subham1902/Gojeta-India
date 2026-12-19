@@ -463,7 +463,7 @@ def test_update_in_active_is_409(api_c: TestClient, org: OrgWithKey, settings_fo
     assert r.status_code == 409 and r.json()["error"]["code"] == "INVALID_STATE_TRANSITION"
 
 
-def test_config_change_resets_to_draft(
+def test_config_change_keeps_status_and_clears_validation_state(
     api_c: TestClient, org: OrgWithKey, settings_for_db: Any
 ) -> None:
     """Amended rule: a config change keeps the status and clears what validation learned."""
@@ -584,6 +584,97 @@ def test_revoke_deletes_secret_and_is_terminal(
     assert "connector.revoked" in audit_actions(settings_for_db.owner_url, org.org_id, c["id"])
     # The name is free again once the connector is revoked.
     create(api_c, org, pid=c["project_id"])
+
+
+def test_revoke_with_missing_secret_still_revokes(
+    api_c: TestClient, org: OrgWithKey, settings_for_db: Any
+) -> None:
+    c = create(api_c, org)
+    owner_sql(
+        settings_for_db.owner_url,
+        org.org_id,
+        "DELETE FROM secrets WHERE organisation_id = :o",
+        o=org.org_id,
+    )
+    d = post(api_c, org, c["id"], "revoke").json()["data"]
+    assert d["status"] == "revoked" and d["credential_configured"] is False
+
+
+def test_stale_suspend_marker_cleared_even_when_dispatch_fails(
+    api_c: TestClient, org: OrgWithKey, redis_client: redis.Redis, settings_for_db: Any
+) -> None:
+    c = create(api_c, org)
+    authorise(api_c, org, c["project_id"])
+    owner_sql(
+        settings_for_db.owner_url,
+        org.org_id,
+        "UPDATE connectors SET status = 'active' WHERE id = :c",
+        c=c["id"],
+    )
+    post(api_c, org, c["id"], "suspend")
+    owner_sql(
+        settings_for_db.owner_url,
+        org.org_id,
+        "UPDATE secrets SET ciphertext = decode('00', 'hex') WHERE organisation_id = :o",
+        o=org.org_id,
+    )
+    assert post(api_c, org, c["id"], "validate").status_code == 202
+    got = api_c.get(f"/v1/connectors/{c['id']}", headers=auth(org.key)).json()["data"]
+    assert got["status"] == "failed" and got["status_reason"] == "credential_unreadable"
+    assert redis_client.get(f"killswitch:connector:{c['id']}") is None
+    # A marker re-planted by a stale state is cleared on the next covered validate too.
+    redis_client.set(f"killswitch:connector:{c['id']}", "suspended")
+    r = api_c.patch(
+        f"/v1/connectors/{c['id']}", json={"credential": "sk-fixed"}, headers=auth(org.key)
+    )
+    assert r.status_code == 200, r.text
+    assert post(api_c, org, c["id"], "validate").json()["data"]["status"] == "validating"
+    assert redis_client.get(f"killswitch:connector:{c['id']}") is None
+
+
+def test_revoke_marker_survives_validate_clear(
+    api_c: TestClient, org: OrgWithKey, redis_client: redis.Redis
+) -> None:
+    c = create(api_c, org)
+    post(api_c, org, c["id"], "revoke")
+    post(api_c, org, c["id"], "validate")
+    assert redis_client.get(f"killswitch:connector:{c['id']}") == "revoked"
+
+
+def test_record_job_with_expired_authorisation_is_403(
+    api_c: TestClient, org: OrgWithKey, settings_for_db: Any
+) -> None:
+    from sqlalchemy import create_engine
+
+    from gojeta.common.errors import ApiError
+    from gojeta.control_plane.authorisations.service import AuthorisationOut
+    from gojeta.control_plane.jobs.dispatcher import record_job
+
+    c = create(api_c, org)
+    ath_id = authorise(api_c, org, c["project_id"])
+    ath = AuthorisationOut.model_validate(
+        api_c.get(f"/v1/authorisations/{ath_id}", headers=auth(org.key)).json()["data"]
+    )
+    now = ath.valid_until + timedelta(seconds=1)
+    engine = create_engine(settings_for_db.owner_url)
+    try:
+        with engine.begin() as conn, pytest.raises(ApiError) as ei:
+            record_job(
+                conn,
+                organisation_id=org.org_id,
+                project_id=c["project_id"],
+                connector_id=c["id"],
+                connector_type=c["connector_type"],
+                connector_version=c["connector_version"],
+                config=c["config"],
+                credential_ref=None,
+                authorisation=ath,
+                job_type="connector.validate",
+                now=now,
+            )
+    finally:
+        engine.dispose()
+    assert ei.value.code.value == "AUTHORISATION_REQUIRED"
 
 
 def test_revoke_without_credential_still_revokes(api_c: TestClient, org: OrgWithKey) -> None:

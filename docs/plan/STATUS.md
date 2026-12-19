@@ -23,7 +23,7 @@ Update this file in every PR. Status values: `done`, `in progress`, `next`, `pla
 | M16 | Enterprise expansion | planned | to be written | |
 
 ## Last verified state (19 Dec 2026, M4 task 5, branch `claude/project-thread-dgae0j` on top of `claude/m04-execution-skeleton`)
-- `ruff check .`: pass; `ruff format --check .`: 163 files formatted. `mypy` (strict): no issues in 66 source files. `lint-imports`: 5 contracts kept, 0 broken. `pytest` (with `GOJETA_REQUIRE_DB=1`): 840 passed, 1 warning.
+- `ruff check .`: pass; `ruff format --check .`: 163 files formatted. `mypy` (strict): no issues in 66 source files. `lint-imports`: 5 contracts kept, 0 broken. `pytest` (with `GOJETA_REQUIRE_DB=1`): 844 passed, 1 warning.
 - Alembic upgrade head, downgrade base, upgrade head against Postgres 16: pass (head is 0006).
 - Web: lint, typecheck and build pass. `docs/api/openapi.json` regenerated and matches the app.
 
@@ -31,6 +31,7 @@ Update this file in every PR. Status values: `done`, `in progress`, `next`, `pla
 - Connector results are not ingested yet (Task 6): the worker posts results on the `results` stream, but a connector stays in `validating` until the ingestor and its expiry sweep exist.
 - The worker's `AuthorisedLimitGuard` uses synchronous Redis calls inside the event loop (one job per worker process, so they block only that job).
 - A failed revoke commit after the Redis write leaves a `revoked` kill-switch marker on a live connector; it fails safe (the worker refuses its jobs) but needs an operator to clear it.
+- A failed suspend commit after the Redis write leaves a `suspended` kill-switch marker on a still-active connector; it fails safe (the worker refuses its jobs) but needs an operator to clear it.
 
 ## Open issues (M3)
 - The local secret store is dev-only until the M9 KMS decision; no real customer credentials before then.

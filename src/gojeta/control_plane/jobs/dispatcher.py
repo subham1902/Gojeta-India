@@ -22,6 +22,7 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
 from sqlalchemy import Connection, text
 
 from gojeta.common.config import Settings
+from gojeta.common.errors import ApiError, ErrorCode
 from gojeta.common.ids import new_id
 from gojeta.common.jobs.grants import load_x25519_public_key, seal_credential
 from gojeta.common.jobs.protocol import (
@@ -133,7 +134,9 @@ def record_job(
     """Insert the `connector_jobs` row (status `issued`) in the caller's transaction."""
     expires = min(now + JOB_TTL, authorisation.valid_until)
     if expires <= now:
-        raise ValueError("authorisation expires before the job could run")
+        raise ApiError(
+            ErrorCode.AUTHORISATION_REQUIRED, "The authorisation expires before the job could run."
+        )
     job_id = new_id("job")
     conn.execute(
         text(
@@ -279,6 +282,12 @@ class Dispatcher:
         """Resolve, seal, sign, enqueue. Never raises: on failure marks the job failed."""
         stage = "resolve"
         try:
+            if pending.clear_suspend_killswitch:
+                # Before resolve/sign: a failed dispatch must not leave a stale suspend marker
+                # that would make the worker refuse every later validate of this connector.
+                stage = "killswitch"
+                self.redis.eval(_CLEAR_SUSPEND, 1, killswitch_key(pending.connector_id))
+            stage = "resolve"
             credential = (
                 None
                 if pending.credential_ref is None
@@ -287,9 +296,6 @@ class Dispatcher:
             stage = "sign"
             signed = self.build_signed(pending, credential)
             del credential
-            if pending.clear_suspend_killswitch:
-                stage = "killswitch"
-                self.redis.eval(_CLEAR_SUSPEND, 1, killswitch_key(pending.connector_id))
             stage = "enqueue"
             self.queue.enqueue(
                 signed,
