@@ -21,7 +21,7 @@ Processing order for one claimed job:
    500 ms kill-switch watcher.
 7. Post a result scrubbed against the credential, then ack.
 
-The worker logs only ``job_id``, ``job_type`` and the outcome: never envelopes, configs, results
+The worker logs only ``job_id`` (verified jobs), ``job_type``, the outcome and stream entry ids: never envelopes, configs, results
 or credentials.
 """
 
@@ -78,6 +78,20 @@ UNVERIFIABLE = frozenset({"bad_signature", "unknown_key", "malformed", "unsuppor
 WATCH_INTERVAL_S = 0.5
 MAX_DELIVERIES = 3
 MINUTE_KEY_TTL_S = 120
+REDIS_SOCKET_TIMEOUT_S = 2
+
+# INCR the in-flight counter; only the first increment sets the expiry, so a leaked count ages out.
+_TAKE_SLOT_LUA = """
+local n = redis.call('INCR', KEYS[1])
+if n == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end
+return n
+"""
+# DECR but never below zero.
+_RELEASE_SLOT_LUA = """
+local n = tonumber(redis.call('GET', KEYS[1]) or '0')
+if n > 0 then return redis.call('DECR', KEYS[1]) end
+return 0
+"""
 
 
 class OutsideAuthorisedScope(LimitExceeded):
@@ -177,6 +191,8 @@ def _scrub_obj(obj: Any, secrets: list[bytes]) -> Any:
 def _error_code(e: BaseException) -> str:
     if isinstance(e, OutsideAuthorisedScope):
         return "outside_authorised_scope"
+    if isinstance(e, LimitExceeded):
+        return "limit_exceeded"
     if isinstance(e, ConnectorError):
         return type(e).__name__
     return "worker_error"
@@ -233,6 +249,7 @@ class Worker:
         self._sleep = sleep
         self._watch_interval_s = watch_interval_s
         self._stopping = False
+        self._current_entry = "-"
 
     def __repr__(self) -> str:
         return f"Worker(consumer={self._consumer!r})"
@@ -248,12 +265,22 @@ class Worker:
             except redis.RedisError:
                 logger.warning("queue unavailable; retrying")
                 await asyncio.sleep(1)
+            except Exception:  # noqa: BLE001 - one bad job must not stop the worker
+                # No ack: the entry stays pending and its redelivery posts worker_lost. Only the
+                # stream entry id is logged (job fields are unverified here), never the exception.
+                logger.error(
+                    "job processing failed; left pending",
+                    extra={"entry_id": self._current_entry, "outcome": "unexpected_error"},
+                )
+                await asyncio.sleep(0.1)
 
     async def run_once(self, block_ms: int = 1000) -> JobResult | None:
         """Claim and process at most one job. Returns the posted result, if any."""
+        self._current_entry = "-"
         claimed = await asyncio.to_thread(self._queue.claim, self._consumer, block_ms)
         if claimed is None:
             return None
+        self._current_entry = claimed.entry_id
         return await self._process(claimed)
 
     # -------------------------------------------------------------- processing
@@ -265,7 +292,7 @@ class Worker:
         except JobRejected as r:
             if r.reason in UNVERIFIABLE:
                 await asyncio.to_thread(self._queue.dead_letter, claimed, r.reason)
-                self._log(claimed.job_id or "-", "-", f"dead_lettered:{r.reason}")
+                self._log("-", "-", f"dead_lettered:{r.reason}", entry_id=claimed.entry_id)
                 return None
             # Only "expired" is raised after the signature verified: the envelope is genuine.
             envelope = JobEnvelope.model_validate_json(b64url_decode(claimed.signed.envelope_b64))
@@ -306,7 +333,7 @@ class Worker:
         finally:
             if slot_taken:
                 with contextlib.suppress(redis.RedisError):
-                    await asyncio.to_thread(self._r.decr, self._inflight_key(envelope))
+                    await self._release_slot(envelope)
         secrets = [] if credential is None else [credential.reveal()]
         outcome.result = _scrub_obj(outcome.result, secrets)
         del credential
@@ -347,10 +374,11 @@ class Worker:
         self._log(envelope.job_id, envelope.job_type, outcome.error_code or outcome.status)
         return result
 
-    def _log(self, job_id: str, job_type: str, outcome: str) -> None:
-        logger.info(
-            "job processed", extra={"job_id": job_id, "job_type": job_type, "outcome": outcome}
-        )
+    def _log(self, job_id: str, job_type: str, outcome: str, entry_id: str | None = None) -> None:
+        extra = {"job_id": job_id, "job_type": job_type, "outcome": outcome}
+        if entry_id is not None:
+            extra["entry_id"] = entry_id
+        logger.info("job processed", extra=extra)
 
     def _ttl(self, envelope: JobEnvelope) -> int:
         return max(int((envelope.expires_at - self._clock()).total_seconds()) + 1, 1)
@@ -415,17 +443,15 @@ class Worker:
     async def _take_slot(self, envelope: JobEnvelope) -> bool:
         key = self._inflight_key(envelope)
 
-        def take() -> int:
-            pipe = self._r.pipeline()
-            pipe.incr(key)
-            pipe.expire(key, envelope.limits.deadline_s + 60)
-            return int(pipe.execute()[0])
-
-        count = await asyncio.to_thread(take)
+        ttl = envelope.limits.deadline_s + 60
+        count = int(await asyncio.to_thread(self._r.eval, _TAKE_SLOT_LUA, 1, key, ttl))
         if count > envelope.limits.max_concurrency:
-            await asyncio.to_thread(self._r.decr, key)
+            await self._release_slot(envelope)
             raise _failed("limit_exceeded")
         return True
+
+    async def _release_slot(self, envelope: JobEnvelope) -> None:
+        await asyncio.to_thread(self._r.eval, _RELEASE_SLOT_LUA, 1, self._inflight_key(envelope))
 
     async def _run(self, envelope: JobEnvelope, credential: SecretBytes | None) -> _Outcome:
         if envelope.job_type == "test.execute":
@@ -509,8 +535,22 @@ class Worker:
 # ---------------------------------------------------------------- entry point
 
 
+class _ExtrasFormatter(logging.Formatter):
+    """Appends the worker's structured fields (never configs, envelopes or credentials)."""
+
+    FIELDS = ("job_id", "job_type", "outcome", "entry_id")
+
+    def __init__(self) -> None:
+        super().__init__("%(levelname)s %(name)s %(message)s")
+
+    def format(self, record: logging.LogRecord) -> str:
+        base = super().format(record)
+        extras = [f"{k}={getattr(record, k)}" for k in self.FIELDS if hasattr(record, k)]
+        return f"{base} {' '.join(extras)}" if extras else base
+
+
 def refuse_database_env(environ: Mapping[str, str]) -> None:
-    if any(environ.get(name) for name in DB_ENV_VARS):
+    if any(name in environ for name in DB_ENV_VARS):
         raise SystemExit(DB_REFUSAL)
 
 
@@ -520,7 +560,12 @@ def build_worker(
     http_factory: Callable[[], SafeHttpClient] = _default_http,
     consumer: str | None = None,
 ) -> Worker:
-    client: Any = redis.Redis.from_url(settings.redis_url, decode_responses=True)
+    client: Any = redis.Redis.from_url(
+        settings.redis_url,
+        decode_responses=True,
+        socket_timeout=REDIS_SOCKET_TIMEOUT_S,
+        socket_connect_timeout=REDIS_SOCKET_TIMEOUT_S,
+    )
     return Worker(
         RedisStreamsQueue(client),
         NonceStore(client),
@@ -537,7 +582,9 @@ def build_worker(
 def run(http_factory: Callable[[], SafeHttpClient] = _default_http) -> None:
     """Build from the environment and run until SIGTERM/SIGINT (after the current job)."""
     refuse_database_env(os.environ)
-    logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(levelname)s %(message)s")
+    handler = logging.StreamHandler(sys.stderr)
+    handler.setFormatter(_ExtrasFormatter())
+    logging.basicConfig(level=logging.INFO, handlers=[handler])
     worker = build_worker(WorkerSettings(), http_factory=http_factory)  # type: ignore[call-arg]
 
     async def main() -> None:

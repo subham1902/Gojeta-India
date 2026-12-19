@@ -135,7 +135,8 @@ def test_tampered_job_is_dead_lettered_without_result(env: Env) -> None:
 
 @pytest.mark.parametrize("fake_app", ["slow"], indirect=True)
 def test_killswitch_aborts_before_next_request(env: Env) -> None:
-    enqueue(env, envelope(env))
+    job = envelope(env)
+    enqueue(env, job)
 
     async def scenario() -> JobResult | None:
         async def flip() -> None:
@@ -152,6 +153,7 @@ def test_killswitch_aborts_before_next_request(env: Env) -> None:
     res = asyncio.run(scenario())
     assert res is not None and res.status == "cancelled" and res.error_code == "killswitch"
     assert chat_requests(env.app) <= 1
+    assert env.r.get(f"limits:ath:{job.authorisation_id}:inflight") == "0"
 
 
 def test_killswitch_set_before_start_stops_job(env: Env) -> None:
@@ -169,7 +171,7 @@ def test_worker_enforces_cumulative_authorisation_budget(env: Env) -> None:
     env.r.set(f"limits:ath:{job.authorisation_id}:requests", job.limits.max_requests_total)
     enqueue(env, job)
     res = run_once(env)
-    assert res is not None and res.status == "failed" and res.error_code == "LimitExceeded"
+    assert res is not None and res.status == "failed" and res.error_code == "limit_exceeded"
 
 
 def test_outside_window_is_outside_authorised_scope(env: Env) -> None:
@@ -265,3 +267,90 @@ def test_planted_credential_never_leaves_worker(
     assert first is not None and first.status == "completed"
     assert len(app.state.requests) >= 2  # the reflecting endpoint was actually hit
     assert_not_leaked(caplog, first, second, stream, dead_entries, env.worker)
+
+
+# ------------------------------------------------------------- review fixes
+
+
+class _StallingRedis:
+    """Delegates to the real client but its pipelines time out (a stalled Redis)."""
+
+    def __init__(self, real: redis.Redis) -> None:
+        self._real = real
+
+    def pipeline(self, *a: Any, **k: Any) -> Any:
+        class _P:
+            def incr(self, *_: Any) -> None: ...
+            def expire(self, *_: Any) -> None: ...
+            def execute(self) -> Any:
+                raise redis.TimeoutError("stalled")
+
+        return _P()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._real, name)
+
+
+def test_redis_timeout_in_guard_fails_job_as_worker_error(
+    redis_client: redis.Redis, fake_app: Starlette
+) -> None:
+    e = make_env(redis_client, fake_app)
+    e.worker._r = _StallingRedis(redis_client)
+    job = envelope(e)
+    enqueue(e, job)
+    res = run_once(e)
+    assert res is not None and res.status == "failed" and res.error_code == "worker_error"
+    assert redis_client.get(f"limits:ath:{job.authorisation_id}:inflight") == "0"
+
+
+def test_inflight_zero_and_expiring_after_connector_exception(
+    redis_client: redis.Redis, fake_app: Starlette
+) -> None:
+    e = make_env(redis_client, fake_app)
+    e.worker._r = _StallingRedis(redis_client)  # connector call raises inside the run
+    job = envelope(e)
+    enqueue(e, job)
+    run_once(e)
+    key = f"limits:ath:{job.authorisation_id}:inflight"
+    assert redis_client.get(key) == "0"
+    assert 0 < redis_client.ttl(key) <= job.limits.deadline_s + 60
+
+
+def test_release_never_goes_negative_and_expire_only_on_first_incr(env: Env) -> None:
+    job = envelope(env)
+    key = f"limits:ath:{job.authorisation_id}:inflight"
+    asyncio.run(env.worker._release_slot(job))
+    assert env.r.get(key) in (None, "0")
+    assert asyncio.run(env.worker._take_slot(job)) is True
+    env.r.expire(key, 5)
+    assert asyncio.run(env.worker._take_slot(job)) is True  # second INCR: expiry untouched
+    assert 0 < env.r.ttl(key) <= 5
+
+
+def test_run_forever_survives_unexpected_error_and_leaves_entry_pending(
+    env: Env, caplog: pytest.LogCaptureFixture
+) -> None:
+    bad, good = envelope(env), envelope(env)
+    bad_entry = enqueue(env, bad)
+    enqueue(env, good)
+    real = env.worker._process
+    seen: list[str] = []
+
+    async def process(claimed: Any) -> Any:
+        seen.append(claimed.entry_id)
+        if len(seen) == 1:
+            raise RuntimeError("detail-that-must-not-be-logged")
+        env.worker.stop()
+        return await real(claimed)
+
+    env.worker._process = process  # type: ignore[method-assign]
+    caplog.set_level(logging.INFO)
+    asyncio.run(asyncio.wait_for(env.worker.run_forever(block_ms=10), timeout=10))
+    assert seen[0] == bad_entry and len(seen) == 2  # the loop kept running
+    assert [r.job_id for r in results(env)] == [good.job_id]  # bad one: no result, no ack
+    failed = [r for r in caplog.records if r.getMessage().startswith("job processing failed")]
+    assert [getattr(r, "entry_id", None) for r in failed] == [bad_entry]
+    assert "detail-that-must-not-be-logged" not in caplog.text
+    assert bad.job_id not in caplog.text
+    pending = env.r.xpending("jobs:connector.validate", "workers")
+    assert pending["pending"] == 1

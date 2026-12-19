@@ -303,9 +303,21 @@ class SafeHttpClient:
 
         The guard raises (normally `TargetNotAllowedError`) to refuse a URL. It runs before DNS,
         so a refused URL is never resolved or connected to. Derived clients keep the guard.
+
+        Guards compose: a derived client runs the existing guard first, then `guard`, so a
+        later call can only narrow what the client may reach, never widen it.
         """
         derived = copy.copy(self)
-        derived._url_guard = guard
+        previous = self._url_guard
+        if previous is None:
+            derived._url_guard = guard
+        else:
+
+            def chained(url: str) -> None:
+                previous(url)
+                guard(url)
+
+            derived._url_guard = chained
         return derived
 
     # ------------------------------------------------------------------ public API

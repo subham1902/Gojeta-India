@@ -663,6 +663,8 @@ An opus review of this plan (19 Dec 2026) found 6 Critical and 16 Important issu
   - A **replayed** job (different entry, same nonce) and a **reused grant** are dead-lettered with no result. Posting a `failed` result for them would let anyone who can replay a job overwrite the genuine job's outcome. A redelivered entry (same nonce marker) still posts `worker_lost`.
   - The real-process end-to-end test serves the fake target through `httpx.ASGITransport` inside the subprocess (`tests/worker_proc.py`) instead of uvicorn over TLS: allowlist entries carry no port, so a loopback TLS server on a random port could never be covered. TLS pinning stays covered by `tests/security/test_ssrf.py`.
   - Extra worker error codes: `unsupported_connector_type`, `invalid_config`, `deadline_exceeded`, `worker_error`.
+  - Counter charging is synchronous with a 2 s Redis socket timeout (`socket_timeout` and `socket_connect_timeout`), not via `asyncio.to_thread`, because the `LimitGuard` contract hook is sync. A stalled Redis becomes a `RedisError` and the job fails with `worker_error`.
+  - `with_url_guard` composes: a derived client runs the previous guard, then the new one, so it can only narrow scope.
 - `test.execute` jobs are defined in the protocol, but the worker answers them `unsupported_job_type` until M6.
 
 ## Exit checklist (ROADMAP M4)

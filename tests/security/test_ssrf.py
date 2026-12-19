@@ -1005,3 +1005,15 @@ def test_url_guard_runs_before_every_hop_and_survives_with_limits() -> None:
         run(client.request("GET", "https://a.example/start"))
     assert seen == ["a.example"]  # b.example was refused before DNS or connect
     assert guarded == ["https://a.example/start", "https://b.example/next"]
+
+
+def test_with_url_guard_composes_and_cannot_be_replaced_by_a_noop() -> None:
+    def scope(url: str) -> None:
+        if "b.example" in url:
+            raise TargetNotAllowedError("outside authorised scope")
+
+    resolver = StubResolver({"a.example": [PUBLIC], "b.example": [PUBLIC2]})
+    client = SafeHttpClient.for_cloud(resolver=resolver).with_url_guard(scope)
+    widened = client.with_url_guard(lambda _url: None)
+    with pytest.raises(TargetNotAllowedError):
+        run(widened.request("GET", "https://b.example/x"))

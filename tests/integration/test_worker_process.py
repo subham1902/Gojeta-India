@@ -143,15 +143,16 @@ def test_production_entry_point_dead_letters_tampered_and_blocks_loopback(
     assert code == 0, err
 
 
+@pytest.mark.parametrize("value", ["postgresql://u:p@db/x", ""])
 @pytest.mark.parametrize("var", ["DATABASE_URL", "DATABASE_ADMIN_URL", "MIGRATION_DATABASE_URL"])
 def test_worker_refuses_database_env(
-    keyed: tuple[Env, dict[str, str]], tmp_path: Path, var: str
+    keyed: tuple[Env, dict[str, str]], tmp_path: Path, var: str, value: str
 ) -> None:
     _, env = keyed
     p = subprocess.run(
         [sys.executable, "-m", "gojeta.execution.worker"],
         check=False,
-        env=env | {var: "postgresql://u:p@db/x"},
+        env=env | {var: value},
         cwd=tmp_path,
         capture_output=True,
         text=True,
