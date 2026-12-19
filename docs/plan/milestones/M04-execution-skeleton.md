@@ -22,7 +22,7 @@
 
 ## Global Constraints
 - **Import contracts.** All five import-linter contracts stay green. `gojeta.execution` never imports `gojeta.control_plane` or `gojeta.api`. `gojeta.common` (including `common.jobs`) imports nothing else from `gojeta`. `gojeta.api` never imports `gojeta.execution`.
-- **IDs.** `{prefix}_{26-char Crockford ULID}`. New prefixes: `aut` (authorisation), `con` (connector), `job` (job).
+- **IDs.** `{prefix}_{26-char Crockford ULID}`. New prefixes: `ath` (authorisation, per ROADMAP §1.2), `con` (connector), `job` (job).
 - **Tenant tables.** Every tenant table has `organisation_id` NOT NULL, ENABLE and FORCE ROW LEVEL SECURITY, and the policy `organisation_id = current_setting('app.org_id', true)`. Cross-tenant access returns 404. A caller-supplied organisation ID is never trusted.
 - **Signatures.** Jobs are signed with Ed25519 over canonical JSON: sorted keys, separators `(",", ":")`, UTF-8, `ensure_ascii=False`, datetimes ISO-8601 UTC with a `Z` suffix.
 - **Expiry and nonces.** `expires_at` is at most 30 minutes after `issued_at` (`test.execute`: at most 6 hours). The nonce is 128 random bits, base64url without padding.
@@ -35,6 +35,47 @@
 - **No real endpoints in CI.** Fake targets only. `scripts/live_smoke.py` is manual and never collected by pytest.
 - **No secrets** in API responses, logs, job results, metrics labels or the dead-letter stream.
 - **Audit actions:** `authorisation.created`, `authorisation.revoked`, `connector.created`, `connector.updated`, `connector.validate_requested`, `connector.validated`, `connector.validation_failed`, `connector.health_degraded`, `connector.suspended`, `connector.revoked`.
+
+## Pre-flight review amendments (binding; override any task text they contradict)
+An opus review of this plan (19 Dec 2026) found 6 Critical and 16 Important issues. The rulings below are binding. Per-task details are in each task's **Amendments** block.
+- **Worker settings.** The worker never calls `get_settings()`. It uses `WorkerSettings` (no env file) and refuses to start if `DATABASE_URL`, `DATABASE_ADMIN_URL` or `MIGRATION_DATABASE_URL` is present in `os.environ`.
+- **Redelivery is terminal.**
+  - A verified job is never retried by redelivery. `SET nonce:{nonce} "{stream}:{entry_id}" NX EX ttl`.
+  - Same entry seen again (delivery count > 1) → `failed`, `error_code="worker_lost"`. A different entry with the same nonce → `replayed`.
+  - `nack` is removed from the protocol. The control plane issues a fresh job when it wants a retry.
+- **No connector is ever stuck in `validating`.**
+  - The ingestor loop runs an expiry sweep over `issued` jobs older than `expires_at + 60 s`, setting `failed`/`expired_no_result` and applying the failure event.
+  - Any exception between the commit and the enqueue marks the job and the connector failed.
+  - A dead-lettered job whose envelope verified posts a `failed` result (`dead_lettered`).
+- **Signatures are checked over raw bytes.**
+  - `SignedJob = {envelope_b64, key_id, signature}`, where `envelope_b64` is the base64url of the canonical JSON bytes.
+  - Verify the Ed25519 signature first, then `JobEnvelope.model_validate_json`. Any parse or validation error → `JobRejected("malformed")`.
+  - The signer normalises datetimes to UTC `Z`. `issued_at` more than 60 s in the future → `malformed`.
+- **`JobRejected` reasons:** `bad_signature`, `unknown_key`, `malformed`, `expired`, `unsupported_job_type`, `replayed`, `grant_reused`, `bad_grant`, `authorisation_revoked`, `connector_revoked`, `killswitch`.
+- **`error_code` strings.** Protocol rejections use the snake_case reason. Connector exceptions use the exception class name (`ConnectorAuthError`, `TargetNotAllowed`). Other worker failures use snake_case (`worker_lost`, `dead_lettered`, `unsupported_job_type`, `limit_exceeded`, `outside_authorised_scope`).
+- **The envelope carries scope.** `payload` always carries `connector_id`. `limits` adds `target_allowlist`, `valid_until`, `allowed_windows`, `max_requests_total`, `max_tokens_total`, `rate_limit_per_minute` and `max_concurrency` (from the authorisation).
+- **Worker enforcement (G-ADR-018).** Before every outbound request, the worker runs these checks, through a `LimitGuard` subclass whose `charge_request()` connectors already call:
+  - the URL is covered by `target_allowlist`, and `now` is before `valid_until` and inside `allowed_windows`
+  - atomic Redis counters `limits:ath:{id}:requests`, `limits:ath:{id}:tokens` and `limits:ath:{id}:minute:{epoch_minute}` (EX 120) stay within limits
+  - a concurrency slot is held (`limits:ath:{id}:inflight`, INCR on job start and DECR in `finally`, EX = deadline)
+  
+  Redirects are disabled for job HTTP (`HttpPolicy(max_redirects=0)`).
+- **Revocation reaches the worker.**
+  - Authorisation revoke sets `revoked:ath:{id}` (EX 7 h).
+  - Connector revoke or suspend sets `killswitch:connector:{id}` (connector revoke: no TTL; suspend: deleted on reactivation).
+  - The worker checks these keys and `killswitch:global` before it starts, and its watcher polls them every 500 ms.
+- **Redis trust.**
+  - Compose runs Redis with ACL users `api`, `scheduler`, `ingestor` and `worker`; passwords come from `.env`. Per-user command and key grants follow review item C5.
+  - The worker cannot `DEL`, `FLUSH*`, `CONFIG` or `KEYS`, and cannot write `killswitch:*` or `revoked:*`.
+  - The ingestor validates every result against a per-`job_type` Pydantic model with a 16 KiB cap, and cross-checks `job_type` and `connector_id` against the `connector_jobs` row. It drops anything else (metric reason `invalid_result`).
+  - Known residual risk: a compromised worker can forge results only for jobs it has seen. This is recorded in G-ADR-024.
+- **Atomic ingestion.**
+  - Each result is applied in one `tenant_transaction(org)`: `UPDATE connector_jobs … WHERE id AND status='issued' RETURNING` (zero rows → ack), then `SELECT … FROM connectors … FOR UPDATE`, then the event.
+  - An invalid transition, or a revoked connector or authorisation, → job `discarded` (`invalid_transition`, `connector_revoked` or `authorisation_revoked`), connector unchanged.
+  - The API's suspend, revoke, update and validate paths take the same row lock.
+  - `lifecycle.next_status` raises a domain `InvalidTransition`, which the API maps to 409.
+- **Coverage.** A connector is covered when every URL in its type's `required_permissions` (with `{base_url}` and `{model}` expanded) is covered. This tightens ROADMAP's "host" rule to scheme, host and path. It is recorded as a deviation.
+- **Foreign keys.** Tenant foreign keys are composite `(organisation_id, x_id)`. Migration 0006 adds `UNIQUE (organisation_id, id)` to `projects`.
 
 ## Review Focus
 1. **A replayed or reordered result.** The ingestor gets the same `JobResult` twice, or a stale validate result arrives after a revoke. State must change at most once, and never out of `revoked`. Test: `test_ingestor_is_idempotent_and_ignores_results_for_revoked` (Task 6).
@@ -109,6 +150,26 @@
 
 ---
 
+**Amendments (Task 1):**
+- `SignedJob(envelope_b64: str, key_id: str, signature: str)`.
+- `sign_job` canonicalises the envelope to bytes. `verify_job(signed, *, verify_keys, now) -> JobEnvelope` checks the signature over the decoded bytes before parsing.
+- `JobRejected` uses the reason set in the amendments section.
+- `ConnectorRef` stays as specified. `payload` must include `connector_id` (the `JobEnvelope` validator enforces it).
+- `JobLimits` gains `target_allowlist: list[AllowlistEntry]`, `valid_until`, `allowed_windows`, `max_requests_total`, `max_tokens_total` and `cost_*`. `AllowlistEntry(scheme, host, path_prefix)` lives here and is reused by Task 3.
+- `covers_url(allowlist, url) -> bool` lives in `gojeta.common.jobs.scope`, so the worker and the control plane share one matcher. Its rules:
+  - lowercase the host, strip a trailing dot, IDNA-encode it
+  - a URL with an explicit non-default port is never covered
+  - the path matches on a `/` boundary
+- `JobResult` gains no fields. `post_result(result, *, organisation_id)` carries the org as a stream field.
+- Add `gojeta.common.time.utcnow()` (UTC, aware).
+- Add `WorkerSettings(BaseSettings)` to `common/config.py`: `model_config` with `env_file=None`; fields `redis_url`, `job_verify_keys: SecretStr`, `worker_job_private_key: SecretStr`, `metrics_port: int = 9100`, `env`.
+- `gen-job-keys` goes in `src/gojeta/cli.py`.
+- Extra tests:
+  - `test_non_utc_datetime_is_normalised_before_signing`
+  - `test_malformed_envelope_is_rejected_not_crashing`
+  - `test_future_issued_at_is_rejected`
+  - `test_covers_url_rules` (the lookalike, port, trailing-dot, IDNA, uppercase and boundary cases from Review Focus 3, moved here from Task 3)
+
 ### Task 2: Redis Streams queue and nonce store
 
 **Files:**
@@ -142,6 +203,14 @@
 - [ ] **Step 5: Commit** `M4.2: redis streams job queue`
 
 ---
+
+**Amendments (Task 2):**
+- Drop `nack`. `claim` discovers streams from the fixed `JobType` list, never by pattern, so `jobs:dead` is not matched.
+- Delivery counts come from `XPENDING` extended output. `XAUTOCLAIM` is used on both the job streams and `results` (group `ingestors`).
+- `NonceStore.claim_once(key, value, ttl_s) -> bool` and `get(key) -> str | None`. The TTL is at least 1 s.
+- `RedisStreamsQueue` accepts credentials via `REDIS_URL` (`redis://user:pass@host`).
+- Dead-letter entries hold `job_id`, `job_type`, `organisation_id` (each marked `untrusted=1` when the envelope did not verify), `reason` and `delivery_count`.
+- The test becomes `test_unacked_job_is_reclaimed_then_dead_lettered` plus `test_redelivery_reports_delivery_count`.
 
 ### Task 3: Migration 0006, authorisations service and API
 
@@ -192,6 +261,21 @@
 - [ ] **Step 5: Commit** `M4.3: authorisations and migration 0006`
 
 ---
+
+**Amendments (Task 3):**
+- The prefix is `ath`. Every FK is composite, and `projects` gains `UNIQUE (organisation_id, id)`.
+- A `BEFORE UPDATE` trigger on `authorisations` allows only `status: active → revoked` together with `revoked_at` and `revoked_reason`; it rejects every other column change.
+  - Revoke runs `UPDATE … WHERE id AND status='active' RETURNING`. Zero rows on an existing row → 409.
+- The CHECK constraint drops `expired`. Expiry is computed only (`effective_status`).
+- `canonical_sha256` covers every creation-time column except `id`, `status`, `revoked_*` and `created_at`.
+- `second_approver_id` matches `^usr_[0-9A-HJKMNP-TV-Z]{26}$`, has no FK until M8, and must differ from `created_by`.
+- `covers()` delegates URL matching to `common.jobs.scope.covers_url`, adding the status and window checks.
+- Revoke also sets Redis `revoked:ath:{id}` (EX 25200) through an injected Redis client.
+- Add `/v1/authorisations` and the revoke POST to `tests/conftest.py` `_IDEMPOTENT_POSTS`.
+- Extra tests:
+  - `test_authorisation_with_other_tenants_project_is_404`
+  - `test_app_role_cannot_unrevoke` (a direct UPDATE fails)
+  - `test_concurrent_double_revoke_one_wins`
 
 ### Task 4: Connectors service, lifecycle and API
 
@@ -245,6 +329,27 @@
 
 ---
 
+**Amendments (Task 4):**
+- **Contract attributes.** Add `target_field: ClassVar[str]` and `required_capabilities: ClassVar[frozenset[str]]` to `AssuranceConnector` in `connectors/base/contract.py`. Validate them in `connectors/registry.py` and expose them in `ConnectorTypeInfo`. Set them on `OpenAICompatibleConnector` (`"base_url"`, `{"chat"}`), and update the contract-model and registry tests.
+- **Lifecycle table.** It is explicit, `(state, event) → state | NOOP | INVALID`. `test_every_listed_transition_and_no_other` asserts all 64 cells. The non-ROADMAP cells are:
+  - `active + health_ok` → NOOP (counter reset)
+  - `degraded + health_failed_third` → NOOP
+  - `pending_authorisation + validate_uncovered` → NOOP (202, unchanged)
+  - `failed` or `suspended` + `validate_uncovered` → 403 `AUTHORISATION_REQUIRED`, unchanged
+  - there is no `→ draft` transition
+- **Config change** keeps the status and clears `capabilities`, `last_validated_at` and `last_health`.
+- **Dispatch after commit.** Dispatch runs in FastAPI `BackgroundTasks`, after the `Tx` commit. An idempotent replay never re-dispatches. Any exception in dispatch (credential resolution, sealing, signing, enqueue) → job `failed` with `error_code` the snake_case cause, plus the connector event `job_failed`.
+- **Credentials.** Replacing a credential deletes the old `credential_ref` in the same transaction. Revoke with `credential_ref` NULL, or with `SecretNotFound` from delete, still revokes.
+- **`resolve_credential(*, ctx, ref, store)`.** It drops `org_id` and uses `ctx.organisation_id`. Inside its `with` block it catches the error, lets the block commit, then re-raises.
+- **Killswitch keys.** Suspend and revoke set `killswitch:connector:{id}`. Reactivation (a validate that reaches `active`) deletes the suspend key; the revoke key is never deleted.
+- **Locking.** Suspend, revoke, update and validate take `SELECT … FOR UPDATE` on the connector row.
+- Add the connector POSTs to `_IDEMPOTENT_POSTS`. Record as an open issue that the idempotency hash covers the credential field: hash the body with `credential` replaced by a SHA-256 HMAC under the pepper.
+- **Extra tests:**
+  - `test_connector_with_other_tenants_project_is_404`
+  - `test_credential_resolution_failure_marks_failed`
+  - `test_replacing_credential_deletes_old_secret`
+  - `test_idempotent_validate_replay_does_not_redispatch`
+
 ### Task 5: Isolated worker
 
 **Files:**
@@ -296,6 +401,33 @@
 
 ---
 
+**Amendments (Task 5):**
+- `main()` uses `WorkerSettings` only. The DB-env refusal covers three variables.
+- Queue and Redis calls run through `asyncio.to_thread`. The watcher polls `killswitch:global`, `killswitch:connector:{id}` and `revoked:ath:{id}` every 500 ms.
+- **Processing order:**
+  1. Verify bytes, then parse (Task 1).
+  2. Nonce `claim_once(value="{stream}:{entry_id}")`. If it fails and the stored value equals this entry → `worker_lost`; otherwise → `replayed`.
+  3. Check revocation and kill-switch keys.
+  4. Grant `claim_once`, then open (`bad_grant` or `grant_reused`).
+  5. Take the concurrency slot.
+  6. Run with an `AuthorisedLimitGuard` (allowlist, window, `valid_until`, Redis counters) and `SafeHttpClient.for_cloud(HttpPolicy(max_redirects=0))`.
+- The deadline is `min(expires_at, now + deadline_s)`.
+- **Result interpretation:**
+  - Validate: `completed` carries `{validation, capabilities}` whatever `ok` says; the ingestor decides.
+  - Health: `{health}`.
+- Unverifiable jobs → dead letter, reason only, no result. Verified jobs on a 3rd delivery → dead letter plus a `failed`/`dead_lettered` result.
+- **Real-worker end-to-end.**
+  - Add the test-only launcher `tests/helpers/worker_proc.py`. It builds a `Worker` with `SafeHttpClient._for_tests(ssl_context=<trustme CA>, policy=HttpPolicy(allowed_ports={port}, max_redirects=0))`.
+  - The fake OpenAI target is served by uvicorn over TLS on `127.0.0.1:{port}`.
+  - `test_worker_process.py` drives a real validate success through this subprocess, plus the production-entry-point checks (tampered job dead-lettered, loopback → `TargetNotAllowed`, DB env refused). The subprocess gets an explicit minimal `env=` and a `cwd` with no `.env`.
+- **Extra tests:**
+  - `test_redelivered_verified_job_posts_worker_lost`
+  - `test_grant_reused_with_fresh_nonce`
+  - `test_worker_enforces_cumulative_authorisation_budget`
+  - `test_redirect_outside_allowlist_is_blocked`
+  - `test_request_outside_allowlist_is_blocked`
+  - `test_job_for_revoked_authorisation_is_rejected`, which goes in `tests/security/test_job_protocol.py` (worker-side, via `revoked:ath:{id}`)
+
 ### Task 6: Result ingestor, health scheduler, end-to-end lifecycle
 
 **Files:**
@@ -332,6 +464,28 @@
 
 ---
 
+**Amendments (Task 6):**
+- **Atomic ingestion** as in the amendments section. Result models are `ValidateResult` and `HealthResult` in `common.jobs.protocol`, with a 16 KiB cap; they are never imported from `execution`.
+- **Validate success** requires `validation.ok` and `required_capabilities ⊆ capabilities`. Otherwise the connector fails with `status_reason` set to `validation_failed:<first failing check>`, `missing_capability:<name>` or the `error_code`.
+- **Health:** a `HealthStatus.status` of `degraded` or `unreachable` counts as a failure. A `cancelled` job does not count.
+- **Org lookup.** The ingestor opens `tenant_transaction(stream_org)` and selects the job by `job_id`. If RLS hides it → drop and metric. It needs no new bypass.
+- **Expiry sweep** runs on each ingestor loop.
+- **Scheduler function:** `scheduler_list_health_targets()`, `LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public`.
+  - It returns `(organisation_id, connector_id)` for status `active` or `degraded`.
+  - It is backed by an owner-only `FOR SELECT TO gojeta_owner USING (true)` policy on `connectors`.
+  - `REVOKE EXECUTE FROM PUBLIC`, `GRANT EXECUTE TO gojeta_app`. The downgrade drops all of it.
+  - Record the second RLS bypass in ROADMAP §1.6 and G-ADR-024: it exposes IDs only, and IDs are not secrets.
+- **Scheduler run rules:**
+  - a tick runs only under `pg_try_advisory_lock`
+  - skip connectors that already have an unexpired `issued` health job
+  - audit `connector.health_skipped` only when coverage changes (track it in `connectors.status_reason`); otherwise increment a metric
+- **Extra tests:**
+  - `test_health_result_after_suspend_is_discarded`
+  - `test_concurrent_revoke_and_result_never_leaves_revoked` (two threads)
+  - `test_result_with_invalid_shape_is_dropped`
+  - `test_expired_issued_job_fails_connector`
+  - `test_scheduler_skips_connector_with_pending_health_job`
+
 ### Task 7: Containers, Compose isolation, CI network test
 
 **Files:**
@@ -360,6 +514,17 @@
 - [ ] **Step 4: Commit** `M4.7: containers and worker network isolation`
 
 ---
+
+**Amendments (Task 7):**
+- Bind the published ports for `postgres`, `redis` and `grafana` to `127.0.0.1`.
+- Redis runs with an ACL file generated from `.env` passwords (`infrastructure/redis/users.acl.template` plus an entrypoint `envsubst`). The `default` user is disabled.
+- The isolation test, run from the worker container, must fail to connect to: `postgres:5432`, the default gateway IP on 5432 and 6379, and `host.docker.internal:5432`.
+- It also checks, from the worker container:
+  - The worker's Redis user cannot `DEL killswitch:global` or `CONFIG GET`.
+  - `SafeHttpClient.for_cloud().request("GET","http://169.254.169.254/")` raises `TargetNotAllowedError`.
+- Raw-socket reachability of the metadata IP is a deployment requirement (a DOCKER-USER firewall rule), documented in `docs/operations/worker-isolation.md` and not asserted in CI. The exit-checklist wording is changed to match.
+- The CI job writes `.env` from `.env.example` plus `gen-job-keys`, adds random Redis passwords, and reruns after Task 9.
+- `api` runs `uvicorn gojeta.api.app:app`. Register the `compose` marker in pyproject.
 
 ### Task 8: Native Anthropic Messages connector and live smoke script
 
@@ -417,6 +582,13 @@
 
 ---
 
+**Amendments (Task 8):**
+- **Validation:** `GET /v1/models/{model}`.
+  - 200 → ok, when `id == model` or `id` starts with `model + "-"` (a dated resolution); the resolved ID is reported in metadata.
+  - 404 or 405 → fall back to a 1-token `POST /v1/messages`. There, a 404 `not_found_error` → the check `model_available` fails, and 401 or 403 → `ConnectorAuthError`.
+- Set `target_field="base_url"` and `required_capabilities={"chat"}`.
+- Add a test for each validation branch.
+
 ### Task 9: Metrics endpoint and local dashboards
 
 **Files:**
@@ -451,6 +623,14 @@
 
 ---
 
+**Amendments (Task 9):**
+- The label regex is `^(org|con|ath|job|prj|sec|key|aud|req|usr)_`.
+- `queue_depth` is a custom collector in the API process that calls `queue_depths()` at scrape time.
+- Prometheus reads the API bearer token from a file generated into `.env` (`GOJETA_METRICS_TOKEN`), mounted as a Compose secret.
+- The worker metrics server binds to the container's `queue` network address, not `0.0.0.0`.
+- The Grafana admin password comes from `.env`, and its port is bound to localhost.
+- Drop the "audit middleware" wording.
+
 ### Task 10: Docs, status, exit
 
 **Files:**
@@ -463,6 +643,11 @@
 ---
 
 ## Deviations from ROADMAP (recorded)
+- `SignedJob` carries `envelope_b64` (raw canonical bytes) instead of a parsed `envelope`. `payload.connector_id` is required. `JobLimits` carries the authorisation scope. `JobQueue` has no `nack`, and `enqueue` and `claim` return entry handles.
+- Coverage is checked per `required_permissions` URL (scheme, host and path), which is stricter than ROADMAP's host rule.
+- Redelivery of a verified job is terminal (`worker_lost`) instead of a retry.
+- `scheduler_list_health_targets()` is a second, IDs-only RLS bypass.
+- The operator kill-switch endpoint (G-ADR-018 `POST /v1/admin/killswitch`) is deferred to M8 (operator access). In M4, kill-switch keys are set with `redis-cli` (documented).
 - The job protocol and queue live in `gojeta.common.jobs`, not in `gojeta.execution.job_protocol` or `gojeta.execution.queue` (G-ADR-024).
 - The health scheduler lives in `gojeta.control_plane.scheduler` (G-ADR-024), using a `SECURITY DEFINER` lookup (migration 0007).
 - Added: the `connector_jobs` table (the job record the ingestor validates against), a `POST /v1/connectors/{id}/suspend` endpoint (ROADMAP lists a manual suspend transition but no route), the `llm.anthropic_messages` connector, `scripts/live_smoke.py` and `/metrics` with Grafana dashboards (G-ADR-025).
@@ -471,7 +656,7 @@
 ## Exit checklist (ROADMAP M4)
 - [ ] Register, validate, activate and revoke work end to end through a real worker (Task 6 tests, Task 5 process test)
 - [ ] Job tampering, expiry, replay, unknown key and revoked authorisation are rejected (`tests/security/test_job_protocol.py`, Task 6)
-- [ ] The worker cannot reach Postgres or the metadata IP, and runs non-root with a read-only filesystem (`test_compose_isolation.py` in CI)
+- [ ] The worker cannot reach Postgres (by name, gateway or host), cannot run privileged Redis commands, and is refused the metadata IP by SafeHttpClient; it runs non-root with a read-only filesystem (`test_compose_isolation.py` in CI). Raw-socket metadata blocking is documented as a deployment control.
 - [ ] No secret appears in API responses, logs, job results, dead letters or metrics (planted-secret tests in Tasks 4, 5 and 9)
 - [ ] An Anthropic connector passes the contract suite, and the keyless live probe exists, is excluded from CI and, where the owner allows it, has been run with its real output in the PR (Task 8)
 - [ ] Alembic up, down and up with head 0007; OpenAPI regenerated
