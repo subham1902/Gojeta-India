@@ -30,6 +30,7 @@ Update this file in every PR. Status values: `done`, `in progress`, `next`, `pla
 ## Open issues (M4, so far)
 - Connector results are not ingested yet (Task 6): a dispatched validate job leaves the connector in `validating` until the ingestor and its expiry sweep exist.
 - A failed revoke commit after the Redis write leaves a `revoked` kill-switch marker on a live connector; it fails safe (the worker refuses its jobs) but needs an operator to clear it.
+- A failed suspend commit after the Redis write leaves a `suspended` kill-switch marker on a still-active connector; it fails safe (the worker refuses its jobs) but needs an operator to clear it.
 
 ## Open issues (M3)
 - The local secret store is dev-only until the M9 KMS decision; no real customer credentials before then.
