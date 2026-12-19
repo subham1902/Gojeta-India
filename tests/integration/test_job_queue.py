@@ -174,3 +174,44 @@ def test_redis_url_credentials_accepted() -> None:
     q = RedisStreamsQueue.from_url("redis://worker:pw@localhost:6379/15")  # lazy: no connection
     kwargs = q._r.connection_pool.connection_kwargs
     assert (kwargs["username"], kwargs["password"], kwargs["db"]) == ("worker", "pw", 15)
+
+
+def test_reclaim_hands_out_one_entry_and_does_not_burn_the_others(
+    redis_client: redis.Redis,
+) -> None:
+    q = RedisStreamsQueue(redis_client, idle_ms=50, max_deliveries=3)
+    for i in range(3):
+        _enqueue(q, f"job_{i}")
+    for _ in range(3):
+        assert q.claim("w1", block_ms=50) is not None  # all three pending, count 1
+    time.sleep(0.08)
+    again = q.claim("w2", block_ms=50)
+    assert again is not None and again.delivery_count == 2
+    rows = redis_client.xpending_range("jobs:connector.validate", "workers", "-", "+", 10)
+    counts = sorted(r["times_delivered"] for r in rows)
+    assert counts == [1, 1, 2]
+
+
+def test_malformed_entry_is_dead_lettered(redis_client: redis.Redis) -> None:
+    q = RedisStreamsQueue(redis_client)
+    q.queue_depths()
+    redis_client.xadd(
+        "jobs:connector.validate",
+        {"data": "not json", "job_id": "job_x", "job_type": "connector.validate"},
+    )
+    assert q.claim("w1", block_ms=50) is None
+    fields = redis_client.xrange("jobs:dead")[0][1]
+    assert fields["reason"] == "malformed_entry"
+    assert fields["job_id"] == "job_x"
+    assert fields["untrusted"] == "1"
+    assert redis_client.xlen("jobs:connector.validate") == 0
+
+
+def test_acked_job_entry_is_deleted(redis_client: redis.Redis) -> None:
+    q = RedisStreamsQueue(redis_client)
+    _enqueue(q)
+    claimed = q.claim("w1", block_ms=50)
+    assert claimed is not None
+    q.ack(claimed)
+    assert redis_client.xlen("jobs:connector.validate") == 0
+    assert redis_client.xrange("jobs:connector.validate") == []

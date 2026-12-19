@@ -127,14 +127,22 @@ class RedisStreamsQueue:
         # 1. Reclaim entries idle for too long (crashed workers), oldest streams first.
         for job_type in JOB_TYPES:
             stream = _job_stream(job_type)
-            _next, messages, _deleted = self._r.xautoclaim(
-                stream, WORKER_GROUP, consumer, self._idle_ms, "0-0", count=_CLAIM_BATCH
-            )
-            for entry_id, fields in messages:
+            while True:
+                # One entry at a time: every claimed entry has its delivery count incremented, so
+                # claiming more than we hand out would burn deliveries. Loop only to skip entries
+                # we remove (deleted, concurrently acked, over the cap, malformed).
+                _next, messages, _deleted = self._r.xautoclaim(
+                    stream, WORKER_GROUP, consumer, self._idle_ms, "0-0", count=1
+                )
+                if not messages:
+                    break
+                entry_id, fields = messages[0]
                 if not fields:  # entry was deleted but is still pending
                     self._r.xack(stream, WORKER_GROUP, entry_id)
                     continue
                 count = self._delivery_count(stream, entry_id)
+                if count is None:  # acked concurrently: nothing to deliver
+                    continue
                 if count > self._max_deliveries:
                     self._dead_letter_fields(stream, entry_id, fields, "max_deliveries", count)
                     continue
@@ -169,9 +177,10 @@ class RedisStreamsQueue:
             organisation_id=fields.get("organisation_id", ""),
         )
 
-    def _delivery_count(self, stream: str, entry_id: str) -> int:
+    def _delivery_count(self, stream: str, entry_id: str) -> int | None:
+        """Times delivered per XPENDING, or None if the entry is no longer pending."""
         rows = self._r.xpending_range(stream, WORKER_GROUP, min=entry_id, max=entry_id, count=1)
-        return int(rows[0]["times_delivered"]) if rows else 1
+        return int(rows[0]["times_delivered"]) if rows else None
 
     def ack(self, claimed: ClaimedJob) -> None:
         pipe = self._r.pipeline()
@@ -180,6 +189,11 @@ class RedisStreamsQueue:
         pipe.execute()
 
     def dead_letter(self, claimed: ClaimedJob, reason: str, *, untrusted: bool = True) -> None:
+        """Move a claimed job to ``jobs:dead`` (no envelope, payload or grant is copied).
+
+        Contract: ``untrusted=False`` may only be passed when the routing values on ``claimed``
+        were taken from the verified envelope (the worker does this); otherwise leave the default.
+        """
         self._write_dead(
             claimed.stream,
             claimed.entry_id,
@@ -254,6 +268,9 @@ class RedisStreamsQueue:
                 raw.extend(messages)
         out: list[tuple[str, JobResult, ResultMeta]] = []
         for entry_id, fields in raw:
+            if not fields:  # reclaimed entry that was deleted: drop it
+                self.ack_result(entry_id)
+                continue
             try:
                 result = JobResult.model_validate_json(fields["data"])
             except (KeyError, ValidationError):
