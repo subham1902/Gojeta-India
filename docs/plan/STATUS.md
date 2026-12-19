@@ -7,8 +7,8 @@ Update this file in every PR. Status values: `done`, `in progress`, `next`, `pla
 | M0 | Foundation | done | none | #1 |
 | M1 | Repo hardening and enforced boundaries | done | none (recorded in ROADMAP) | #1 |
 | M2 | Tenancy kernel | done | [M02-tenancy-kernel.md](milestones/M02-tenancy-kernel.md) | #1, #2 |
-| M3 | Connector contract, secrets, safe egress, LLM connector | **in review** (secret-storage decision recorded in [G-ADR-023](../adr/G-ADR-023.md)) | [M03-connectors-secrets-egress.md](milestones/M03-connectors-secrets-egress.md) | [#8](https://github.com/subham1902/Gojeta-India/pull/8) (plan), [#9](https://github.com/subham1902/Gojeta-India/pull/9) (implementation) |
-| M4 | Execution skeleton, authorisations, connector lifecycle | planned (needs queue decision) | to be written | |
+| M3 | Connector contract, secrets, safe egress, LLM connector | **done** (secret-storage decision recorded in [G-ADR-023](../adr/G-ADR-023.md)) | [M03-connectors-secrets-egress.md](milestones/M03-connectors-secrets-egress.md) | [#8](https://github.com/subham1902/Gojeta-India/pull/8) (plan), [#9](https://github.com/subham1902/Gojeta-India/pull/9) (implementation) |
+| M4 | Execution skeleton, authorisations, connector lifecycle | **in progress** (queue decided: [G-ADR-024](../adr/G-ADR-024.md)) | [M04-execution-skeleton.md](milestones/M04-execution-skeleton.md) | |
 | M5 | Unified AI system registry | planned | to be written | |
 | M6 | Assessments and execution engine | planned (needs G-ADR-022 decided) | to be written | |
 | M7 | Findings, evidence, reports: Slice A | planned (needs object-storage decision) | to be written | |
@@ -50,6 +50,6 @@ Update this file in every PR. Status values: `done`, `in progress`, `next`, `pla
 
 ## Decisions waiting on the human (G-ADR-019)
 - Secret storage: decided for dev/CI in G-ADR-023 (delegated, 18 Dec 2026). Ratify, or choose the production KMS, before M9; no real customer credentials until then.
-- Queue (before M4); interim default Redis Streams.
+- Queue: resolved, Redis Streams ([G-ADR-024](../adr/G-ADR-024.md)).
 - G-ADR-022 build vs integrate test library (before M6).
 - Object storage (before M7); identity provider (before M8); hosting, region, residency and backups (before M9).
