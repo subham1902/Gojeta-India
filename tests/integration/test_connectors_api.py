@@ -194,11 +194,16 @@ def test_create_returns_credential_configured_never_credential(
 
 
 def test_idempotency_hash_never_covers_raw_credential(
-    api_c: TestClient, bare_api: TestClient, org: OrgWithKey, settings_for_db: Any
+    api_c: TestClient,
+    bare_api: TestClient,
+    org: OrgWithKey,
+    settings_for_db: Any,
+    store: LocalEncryptedSecretStore,
 ) -> None:
     import hashlib
     import json
 
+    bare_api.app.dependency_overrides[get_secret_store] = lambda: store  # type: ignore[attr-defined]
     pid = project(api_c, org)
     raw = json.dumps(conn_body(pid), separators=(",", ":")).encode()
     h = auth(org.key) | {"Idempotency-Key": "c-1", "Content-Type": "application/json"}
@@ -372,7 +377,7 @@ def test_validate_while_validating_or_active_is_409(api_c: TestClient, org: OrgW
 
 
 def test_idempotent_validate_replay_does_not_redispatch(
-    api_c: TestClient, bare_api: TestClient, org: OrgWithKey, queue: FakeQueue
+    api_c: TestClient, org: OrgWithKey, queue: FakeQueue
 ) -> None:
     c = create(api_c, org)
     authorise(api_c, org, c["project_id"])
