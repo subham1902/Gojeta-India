@@ -18,9 +18,9 @@ Three things constrain this:
    - **No SDK or compatibility shim.** It uses neither the Anthropic SDK nor an OpenAI-compatibility endpoint. The SDK opens its own HTTP connections, which would bypass the SSRF, pinning, size-cap and credential-redirect controls that every connector must use.
    - **Contract suite.** The connector passes the same contract suite as `llm.openai_compatible`, against an in-memory fake Anthropic target.
 2. **Live checks are manual and opt-in.**
-   - `scripts/live_smoke.py` runs one minimal `validate_connection` plus one `execute_test` against a real endpoint.
-   - It reads the key from an environment variable and runs it through `SecretBytes`; the key is never written to disk or printed.
-   - It is never collected by pytest and never runs in CI. Its output contains status, latency, model and token counts only.
+   - **No API key (owner decision, 19 Dec 2026).** `scripts/live_smoke.py` is a keyless probe. It sends a real `validate_connection` through `SafeHttpClient` with no credential, and passes only when the real API answers 401 with Anthropic's `authentication_error` envelope and the connector maps that to `ConnectorAuthError`.
+   - That proves DNS, egress pinning, TLS, request shape and error mapping against the live service. Generation (tokens, stop reasons) is not live-tested, only against the schema-faithful fake target, and every report says so.
+   - It is never collected by pytest and never runs in CI. Its output contains status code, error type, latency and booleans only.
 3. **Metrics.**
    - The API exposes Prometheus metrics at `GET /metrics`, behind `GOJETA_METRICS_TOKEN` (bearer). With no token configured the endpoint is disabled.
    - Workers expose the same format on an internal port. The metrics are request counts and latency by route template, job counts by type and outcome, and queue depth.

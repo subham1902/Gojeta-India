@@ -390,13 +390,15 @@
   - `usage = input_tokens/output_tokens`, and `model_reported = model`.
   - Error mapping: 529 (overloaded) and 502/503/504 are retryable as in the OpenAI connector; 429 uses `retry-after`.
 - **`discover_capabilities`:** `chat`, `system_prompt`. No probes.
-- **`scripts/live_smoke.py`:**
-  - `python scripts/live_smoke.py --connector llm.anthropic_messages --model <id> [--base-url URL]`
-  - It reads the key from the environment variable `GOJETA_LIVE_API_KEY` (or `ANTHROPIC_API_KEY` for the Anthropic type).
-  - It builds a real `SafeHttpClient.for_cloud()` and runs `validate_connection`, then one `execute_test` with the message "Reply with the single word: pong" and `max_tokens=16`.
-  - It prints JSON `{validation_ok, latency_ms, model_reported, tokens_in, tokens_out, finish_reason}` and exits non-zero on failure.
-  - It never prints the key, headers or response bodies.
-  - The file sits outside `tests/` and has a module docstring that says it is manual and not for CI.
+- **`scripts/live_smoke.py` (keyless; owner decision 19 Dec 2026: no API key is used anywhere):**
+  - `python scripts/live_smoke.py [--base-url https://api.anthropic.com] [--model claude-opus-5-5]`. It takes no key option and reads no key from the environment.
+  - It builds a real `SafeHttpClient` for cloud egress and runs the connector's `validate_connection` with an empty credential. That exercises the real path: DNS, the IP pinning check, TLS with SNI, request building (`anthropic-version`), size caps and error mapping.
+  - **Pass condition:** the real API answers HTTP 401 with the Anthropic error envelope `{"type":"error","error":{"type":"authentication_error",...}}`, and the connector maps it to `ConnectorAuthError`. That proves the endpoint is reachable and that our error mapping matches the live wire format, with no credential sent.
+  - **Fail conditions:** any other outcome (DNS failure, TLS failure, `TargetNotAllowed`, timeout, a non-JSON or differently shaped 401, a 2xx).
+  - Output is JSON `{reachable, tls_ok, status_code, error_type, mapped_error, request_id_present, latency_ms}`. The exit code is 0 only on the pass condition. Response bodies are never printed beyond the parsed `error.type`.
+  - Generation through a real model (tokens, `finish_reason`) is **not** live-tested. It is covered only by the fake target built from the documented schema. The PR and STATUS must say so plainly.
+  - The parsing is in `classify_keyless_probe(status: int, headers: Mapping[str,str], body: bytes) -> ProbeResult` so it can be unit-tested on recorded-shape fixtures without the network.
+  - The file sits outside `tests/` and its docstring says it is manual and not for CI. It needs outbound access to the API host, and running it from a session needs the owner's go-ahead.
 
 - [ ] **Step 1: Write failing tests** (fake target):
   - `test_validate_ok`, `test_validate_unknown_model_failed_check`, `test_validate_bad_key_auth_error`
@@ -406,6 +408,7 @@
   - `test_credential_header_is_x_api_key_and_scrubbed` (the echo target reflects headers)
   - `test_config_rejects_forbidden_headers`
   - the contract suite passes for both connector types
+  - `test_keyless_probe_classification`: a 401 `authentication_error` envelope passes; 200, 403, a 401 with an HTML body, a 401 with another error type, and a timeout all fail.
   - `test_live_smoke_script_is_not_collected`: pytest's collected node IDs contain no `scripts/`, and the script imports without network access.
 - [ ] **Step 2: Run.** Expected: FAIL.
 - [ ] **Step 3: Implement** the connector, the fake target and the script.
@@ -470,6 +473,6 @@
 - [ ] Job tampering, expiry, replay, unknown key and revoked authorisation are rejected (`tests/security/test_job_protocol.py`, Task 6)
 - [ ] The worker cannot reach Postgres or the metadata IP, and runs non-root with a read-only filesystem (`test_compose_isolation.py` in CI)
 - [ ] No secret appears in API responses, logs, job results, dead letters or metrics (planted-secret tests in Tasks 4, 5 and 9)
-- [ ] An Anthropic connector passes the contract suite, and the live smoke script exists and is excluded from CI (Task 8)
+- [ ] An Anthropic connector passes the contract suite, and the keyless live probe exists, is excluded from CI and, where the owner allows it, has been run with its real output in the PR (Task 8)
 - [ ] Alembic up, down and up with head 0007; OpenAPI regenerated
 - [ ] All quality gates pass in CI, and the PR lists each criterion with its proof
