@@ -6,10 +6,12 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 import psycopg
 import pytest
+import redis
 from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
@@ -137,14 +139,25 @@ def mint_org(settings_for_db: Any) -> MintOrg:
     return _mint
 
 
-_IDEMPOTENT_POSTS = {"/v1/projects", "/v1/api-keys"}
+_IDEMPOTENT_POSTS = {"/v1/projects", "/v1/api-keys", "/v1/authorisations", "/v1/connectors"}
+_IDEMPOTENT_ACTIONS = (
+    ("/v1/authorisations/", ("/revoke",)),
+    ("/v1/connectors/", ("/validate", "/suspend", "/revoke")),
+)
 
 
 class _AutoKeyClient(TestClient):
     """TestClient that adds a fresh Idempotency-Key to idempotent POST creates when none is given."""
 
     def request(self, method: str, url: Any, **kwargs: Any) -> Any:  # type: ignore[override]
-        if method.upper() == "POST" and str(url).split("?")[0] in _IDEMPOTENT_POSTS:
+        path = str(url).split("?")[0]
+        if method.upper() == "POST" and (
+            path in _IDEMPOTENT_POSTS
+            or any(
+                path.startswith(prefix) and path.endswith(suffixes)
+                for prefix, suffixes in _IDEMPOTENT_ACTIONS
+            )
+        ):
             headers = dict(kwargs.get("headers") or {})
             if not any(k.lower() == "idempotency-key" for k in headers):
                 headers["Idempotency-Key"] = f"auto-{uuid.uuid4().hex}"
@@ -194,3 +207,38 @@ def fake_http(fake_openai_app: Starlette) -> SafeHttpClient:
     return SafeHttpClient.for_cloud(
         resolver=resolver, transport=httpx.ASGITransport(app=fake_openai_app)
     )
+
+
+def _redis_test_url() -> str:
+    """REDIS_URL from the environment (else settings), pointed at DB 15 for tests."""
+    base = os.environ.get("REDIS_URL")
+    if not base:
+        try:
+            base = get_settings().redis_url
+        except ValidationError:
+            base = "redis://localhost:6379/0"
+    parsed = urlsplit(base)
+    return urlunsplit(parsed._replace(path="/15"))
+
+
+@pytest.fixture
+def redis_client() -> Iterator[redis.Redis]:
+    """Real Redis on DB 15, flushed before and after. Skips if unreachable (fails under
+    GOJETA_REQUIRE_DB=1)."""
+    client: redis.Redis = redis.Redis.from_url(
+        _redis_test_url(), decode_responses=True, socket_connect_timeout=3
+    )
+    try:
+        client.ping()
+    except redis.RedisError as e:
+        client.close()
+        msg = f"Redis unavailable: {type(e).__name__}"
+        if os.environ.get("GOJETA_REQUIRE_DB") == "1":
+            pytest.fail(f"Redis required (GOJETA_REQUIRE_DB=1) but unavailable: {msg}")
+        pytest.skip(msg)
+    client.flushdb()
+    try:
+        yield client
+    finally:
+        client.flushdb()
+        client.close()

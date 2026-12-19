@@ -12,8 +12,11 @@ class Settings(BaseSettings):
 
     # Runtime URL: connects as the non-owner, RLS-bound role `gojeta_app`.
     database_url: str = Field(validation_alias="DATABASE_URL")
-    # Migration URL: connects as `gojeta_owner`, which owns schema public.
-    migration_database_url: str = Field(validation_alias="MIGRATION_DATABASE_URL")
+    # Migration URL: connects as `gojeta_owner`, which owns schema public. Only migrations and
+    # owner-side CLI commands need it, so long-running services are started without it.
+    migration_database_url: str | None = Field(
+        default=None, validation_alias="MIGRATION_DATABASE_URL"
+    )
     # Superuser URL, used only by `gojeta.cli db-bootstrap` and test fixtures.
     database_admin_url: str | None = Field(default=None, validation_alias="DATABASE_ADMIN_URL")
     redis_url: str = Field(default="redis://localhost:6379/0", validation_alias="REDIS_URL")
@@ -26,6 +29,47 @@ class Settings(BaseSettings):
         default=None, ge=1, validation_alias="GOJETA_SECRET_KEK_OLD_VERSION"
     )
     env: Literal["dev", "test", "live"] = Field(default="dev", validation_alias="GOJETA_ENV")
+    # Job protocol keys (G-ADR-024); generate with `python -m gojeta.cli gen-job-keys`.
+    # Signing key: control plane only. Verify keys ("kid=public,..."): workers. Worker key pair:
+    # the public half seals credential grants, the private half stays on the worker.
+    job_signing_key: SecretStr | None = Field(
+        default=None, validation_alias="GOJETA_JOB_SIGNING_KEY"
+    )
+    job_signing_key_id: str | None = Field(
+        default=None, validation_alias="GOJETA_JOB_SIGNING_KEY_ID"
+    )
+    job_verify_keys: SecretStr | None = Field(
+        default=None, validation_alias="GOJETA_JOB_VERIFY_KEYS"
+    )
+    worker_job_public_key: SecretStr | None = Field(
+        default=None, validation_alias="GOJETA_WORKER_JOB_PUBLIC_KEY"
+    )
+    worker_job_private_key: SecretStr | None = Field(
+        default=None, validation_alias="GOJETA_WORKER_JOB_PRIVATE_KEY"
+    )
+    metrics_token: SecretStr | None = Field(default=None, validation_alias="GOJETA_METRICS_TOKEN")
+
+
+class WorkerSettings(BaseSettings):
+    """Worker process settings: environment only (no .env), and no database fields at all.
+
+    The worker never calls `get_settings()`; it refuses to start when a database URL is present.
+    """
+
+    model_config = SettingsConfigDict(env_file=None, extra="ignore", populate_by_name=True)
+
+    redis_url: str = Field(default="redis://localhost:6379/0", validation_alias="REDIS_URL")
+    job_verify_keys: SecretStr = Field(validation_alias="GOJETA_JOB_VERIFY_KEYS")
+    worker_job_private_key: SecretStr = Field(validation_alias="GOJETA_WORKER_JOB_PRIVATE_KEY")
+    metrics_port: int = Field(default=9100, ge=1, le=65535, validation_alias="GOJETA_METRICS_PORT")
+    env: Literal["dev", "test", "live"] = Field(default="dev", validation_alias="GOJETA_ENV")
+
+
+def require_migration_url(settings: Settings) -> str:
+    """The owner URL, or a clear error for processes started without it."""
+    if not settings.migration_database_url:
+        raise RuntimeError("MIGRATION_DATABASE_URL is not set")
+    return settings.migration_database_url
 
 
 @lru_cache

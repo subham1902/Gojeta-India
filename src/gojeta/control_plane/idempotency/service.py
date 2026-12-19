@@ -6,12 +6,14 @@ through the request connection, atomically with the business write.
 """
 
 import hashlib
+import hmac
 import json
 from dataclasses import dataclass
 from typing import Any
 
 from sqlalchemy import Connection, Engine, text
 
+from gojeta.common.config import get_settings
 from gojeta.common.errors import ApiError, ErrorCode
 from gojeta.control_plane.context import RequestContext
 from gojeta.control_plane.db import tenant_transaction
@@ -20,6 +22,29 @@ MAX_KEY_LENGTH = 128
 RETENTION_HOURS = 24
 IN_PROGRESS_TIMEOUT_MINUTES = 5  # a placeholder older than this is a crashed worker's
 _CLAIM_ATTEMPTS = 3
+
+
+_CREDENTIAL_DOMAIN = b"idem-credential|"
+
+
+def redact_credential(body: bytes, pepper: bytes) -> bytes:
+    """Replace a top-level string ``credential`` in a JSON object body with its HMAC-SHA256
+    under the pepper, so the stored request hash is not an unsalted hash of a secret (which a
+    database reader could brute-force). Equal credentials still give equal hashes. Any other
+    body is returned unchanged."""
+    if b"credential" not in body:
+        return body
+    try:
+        doc = json.loads(body)
+    except ValueError:
+        return body
+    if not isinstance(doc, dict) or not isinstance(doc.get("credential"), str):
+        return body
+    mac = hmac.new(
+        pepper, _CREDENTIAL_DOMAIN + doc["credential"].encode(), hashlib.sha256
+    ).hexdigest()
+    doc["credential"] = f"hmac-sha256:{mac}"
+    return json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
 
 
 def request_hash(method: str, path: str, body: bytes) -> str:
@@ -129,7 +154,8 @@ def claim(
             {"header": "Idempotency-Key"},
         )
     org_id = ctx.organisation_id
-    digest = request_hash(method, path, body)
+    pepper = get_settings().api_key_pepper.get_secret_value().encode()
+    digest = request_hash(method, path, redact_credential(body, pepper))
     state, stored = _claim(engine, org_id, key, digest)
     if state == "replay":
         status, stored_body = stored

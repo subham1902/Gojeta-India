@@ -1,13 +1,17 @@
 """FastAPI dependencies: authentication, scope checks and the per-request transaction."""
 
 from collections.abc import Callable, Iterator
+from functools import lru_cache
 from typing import Annotated
 
+import redis
 from fastapi import Depends, Request
 from sqlalchemy import Connection
 
 from gojeta.api.envelope import current_request_id
+from gojeta.common.config import get_settings
 from gojeta.common.errors import ApiError, ErrorCode
+from gojeta.common.jobs.queue import RedisStreamsQueue
 from gojeta.control_plane.api_keys.service import (
     audit_scope_denied,
     authenticate,
@@ -16,8 +20,58 @@ from gojeta.control_plane.api_keys.service import (
 )
 from gojeta.control_plane.context import RequestContext
 from gojeta.control_plane.db import tenant_transaction
+from gojeta.control_plane.jobs.dispatcher import Dispatcher, JobKeysNotConfigured
+from gojeta.control_plane.secrets.local import LocalEncryptedSecretStore
+from gojeta.control_plane.secrets.store import SecretStore, SecretStoreConfigError
 
 _MAX_UA = 512
+
+
+@lru_cache
+def _redis_for(url: str) -> redis.Redis:
+    return redis.Redis.from_url(
+        url, decode_responses=True, socket_connect_timeout=2, socket_timeout=2
+    )
+
+
+def get_redis() -> redis.Redis:
+    """Shared Redis client (decoded strings). Tests override this dependency."""
+    return _redis_for(get_settings().redis_url)
+
+
+@lru_cache
+def _secret_store() -> LocalEncryptedSecretStore:
+    return LocalEncryptedSecretStore.from_settings(get_settings())
+
+
+def get_secret_store() -> SecretStore:
+    """The configured secret store (G-ADR-023). Tests override this dependency."""
+    try:
+        return _secret_store()
+    except SecretStoreConfigError as e:
+        raise ApiError(ErrorCode.SERVICE_UNAVAILABLE, "Secret storage is not configured.") from e
+
+
+def get_dispatcher(
+    redis_client: Annotated[redis.Redis, Depends(get_redis)],
+) -> Callable[[SecretStore], Dispatcher]:
+    """A factory for the job dispatcher (signing key, worker public key, Redis Streams queue),
+    called only when a job is actually issued, so lookups (404) are never masked by a missing
+    key (503). Raises 503 inside the request, which rolls the transaction back. Tests override.
+    """
+
+    def build(store: SecretStore) -> Dispatcher:
+        try:
+            return Dispatcher.from_settings(
+                get_settings(),
+                queue=RedisStreamsQueue(redis_client),
+                store=store,
+                redis_client=redis_client,
+            )
+        except JobKeysNotConfigured as e:
+            raise ApiError(ErrorCode.SERVICE_UNAVAILABLE, "Job signing is not configured.") from e
+
+    return build
 
 
 def get_context(request: Request) -> RequestContext:

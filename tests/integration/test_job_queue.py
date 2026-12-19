@@ -1,0 +1,217 @@
+import time
+from typing import Any
+
+import redis
+
+from gojeta.common.jobs.protocol import JobResult, SignedJob
+from gojeta.common.jobs.queue import NonceStore, RedisStreamsQueue
+
+
+def _signed(tag: str = "a") -> SignedJob:
+    return SignedJob(envelope_b64="ZW52ZWxvcGU" + tag, key_id="k1", signature="c2ln")
+
+
+def _enqueue(
+    q: RedisStreamsQueue, job_id: str = "job_1", job_type: Any = "connector.validate"
+) -> str:
+    return q.enqueue(_signed(), job_id=job_id, job_type=job_type, organisation_id="org_1")
+
+
+def _result(job_id: str = "job_1") -> JobResult:
+    now = "2026-12-19T10:00:00Z"
+    return JobResult.model_validate(
+        {
+            "job_id": job_id,
+            "status": "completed",
+            "error_code": None,
+            "result": {"ok": True},
+            "runner_identity": "w1",
+            "runner_version": "0",
+            "started_at": now,
+            "finished_at": now,
+        }
+    )
+
+
+def test_enqueue_claim_ack_roundtrip(redis_client: redis.Redis) -> None:
+    q = RedisStreamsQueue(redis_client)
+    entry_id = _enqueue(q)
+    claimed = q.claim("w1", block_ms=100)
+    assert claimed is not None
+    assert claimed.entry_id == entry_id
+    assert claimed.stream == "jobs:connector.validate"
+    assert claimed.delivery_count == 1
+    assert claimed.signed == _signed()
+    assert (claimed.job_id, claimed.job_type, claimed.organisation_id) == (
+        "job_1",
+        "connector.validate",
+        "org_1",
+    )
+    q.ack(claimed)
+    assert q.claim("w1", block_ms=50) is None
+    assert redis_client.xpending("jobs:connector.validate", "workers")["pending"] == 0
+
+
+def test_claim_blocks_then_returns_none(redis_client: redis.Redis) -> None:
+    q = RedisStreamsQueue(redis_client)
+    t0 = time.monotonic()
+    assert q.claim("w1", block_ms=200) is None
+    assert time.monotonic() - t0 >= 0.15
+
+
+def test_unacked_job_is_reclaimed_then_dead_lettered(redis_client: redis.Redis) -> None:
+    q = RedisStreamsQueue(redis_client, idle_ms=50, max_deliveries=3)
+    _enqueue(q)
+    for expected in (1, 2, 3):
+        claimed = q.claim("w1", block_ms=50)
+        assert claimed is not None
+        assert claimed.delivery_count == expected
+        time.sleep(0.08)
+    assert q.claim("w2", block_ms=50) is None
+    dead = redis_client.xrange("jobs:dead")
+    assert len(dead) == 1
+    fields = dead[0][1]
+    assert fields["job_id"] == "job_1"
+    assert fields["job_type"] == "connector.validate"
+    assert fields["organisation_id"] == "org_1"
+    assert fields["reason"] == "max_deliveries"
+    assert fields["delivery_count"] == "4"
+    assert fields["untrusted"] == "1"
+    assert not {"data", "envelope", "envelope_b64", "credential_grant", "ciphertext"} & set(fields)
+    assert redis_client.xpending("jobs:connector.validate", "workers")["pending"] == 0
+    assert q.queue_depths()["jobs:dead"] == 1
+
+
+def test_redelivery_reports_delivery_count(redis_client: redis.Redis) -> None:
+    q = RedisStreamsQueue(redis_client, idle_ms=50, max_deliveries=3)
+    entry_id = _enqueue(q)
+    first = q.claim("w1", block_ms=50)
+    assert first is not None and first.delivery_count == 1
+    assert q.claim("w2", block_ms=10) is None  # not idle long enough yet
+    time.sleep(0.08)
+    again = q.claim("w2", block_ms=50)
+    assert again is not None
+    assert again.entry_id == entry_id
+    assert again.delivery_count == 2
+
+
+def test_explicit_dead_letter(redis_client: redis.Redis) -> None:
+    q = RedisStreamsQueue(redis_client)
+    _enqueue(q)
+    claimed = q.claim("w1", block_ms=50)
+    assert claimed is not None
+    q.dead_letter(claimed, "bad_signature", untrusted=False)
+    fields = redis_client.xrange("jobs:dead")[0][1]
+    assert fields["reason"] == "bad_signature"
+    assert "untrusted" not in fields
+    assert redis_client.xpending("jobs:connector.validate", "workers")["pending"] == 0
+
+
+def test_results_roundtrip_and_ack(redis_client: redis.Redis) -> None:
+    q = RedisStreamsQueue(redis_client)
+    assert q.read_results("i1", block_ms=50) == []
+    q.post_result(_result(), organisation_id="org_1", job_type="connector.validate")
+    got = q.read_results("i1", block_ms=100)
+    assert len(got) == 1
+    entry_id, result, meta = got[0]
+    assert result == _result()
+    assert meta == {
+        "job_id": "job_1",
+        "job_type": "connector.validate",
+        "organisation_id": "org_1",
+    }
+    assert q.read_results("i1", block_ms=50) == []
+    q.ack_result(entry_id)
+    assert redis_client.xpending("results", "ingestors")["pending"] == 0
+
+
+def test_unacked_result_is_reclaimed(redis_client: redis.Redis) -> None:
+    q = RedisStreamsQueue(redis_client, idle_ms=50)
+    q.post_result(_result(), organisation_id="org_1", job_type="connector.validate")
+    assert len(q.read_results("i1", block_ms=50)) == 1
+    time.sleep(0.08)
+    again = q.read_results("i2", block_ms=50)
+    assert [e[1].job_id for e in again] == ["job_1"]
+
+
+def test_nonce_claim_once(redis_client: redis.Redis) -> None:
+    ns = NonceStore(redis_client)
+    assert ns.claim_once("nonce:abc", "jobs:x:1-0", 60) is True
+    assert ns.claim_once("nonce:abc", "jobs:x:2-0", 60) is False
+    assert ns.get("nonce:abc") == "jobs:x:1-0"
+    assert ns.get("nonce:missing") is None
+    assert redis_client.ttl("nonce:abc") > 0
+    assert ns.claim_once("nonce:short", "v", 0) is True  # ttl floored to 1 s
+    assert redis_client.ttl("nonce:short") >= 0
+
+
+def test_queue_depths(redis_client: redis.Redis) -> None:
+    q = RedisStreamsQueue(redis_client)
+    assert q.queue_depths() == {
+        "jobs:connector.validate": 0,
+        "jobs:connector.health": 0,
+        "jobs:test.execute": 0,
+        "jobs:dead": 0,
+        "results": 0,
+    }
+    _enqueue(q)
+    _enqueue(q, "job_2", "test.execute")
+    q.post_result(_result(), organisation_id="org_1", job_type="connector.validate")
+    depths = q.queue_depths()
+    assert depths["jobs:connector.validate"] == 1
+    assert depths["jobs:test.execute"] == 1
+    assert depths["results"] == 1
+
+
+def test_groups_are_created_idempotently(redis_client: redis.Redis) -> None:
+    RedisStreamsQueue(redis_client).queue_depths()
+    RedisStreamsQueue(redis_client).queue_depths()
+    groups = {g["name"] for g in redis_client.xinfo_groups("results")}
+    assert groups == {"ingestors"}
+
+
+def test_redis_url_credentials_accepted() -> None:
+    q = RedisStreamsQueue.from_url("redis://worker:pw@localhost:6379/15")  # lazy: no connection
+    kwargs = q._r.connection_pool.connection_kwargs
+    assert (kwargs["username"], kwargs["password"], kwargs["db"]) == ("worker", "pw", 15)
+
+
+def test_reclaim_hands_out_one_entry_and_does_not_burn_the_others(
+    redis_client: redis.Redis,
+) -> None:
+    q = RedisStreamsQueue(redis_client, idle_ms=50, max_deliveries=3)
+    for i in range(3):
+        _enqueue(q, f"job_{i}")
+    for _ in range(3):
+        assert q.claim("w1", block_ms=50) is not None  # all three pending, count 1
+    time.sleep(0.08)
+    again = q.claim("w2", block_ms=50)
+    assert again is not None and again.delivery_count == 2
+    rows = redis_client.xpending_range("jobs:connector.validate", "workers", "-", "+", 10)
+    counts = sorted(r["times_delivered"] for r in rows)
+    assert counts == [1, 1, 2]
+
+
+def test_malformed_entry_is_dead_lettered(redis_client: redis.Redis) -> None:
+    q = RedisStreamsQueue(redis_client)
+    q.queue_depths()
+    redis_client.xadd(
+        "jobs:connector.validate",
+        {"data": "not json", "job_id": "job_x", "job_type": "connector.validate"},
+    )
+    assert q.claim("w1", block_ms=50) is None
+    fields = redis_client.xrange("jobs:dead")[0][1]
+    assert fields["reason"] == "malformed_entry"
+    assert fields["job_id"] == "job_x"
+    assert fields["untrusted"] == "1"
+    assert redis_client.xlen("jobs:connector.validate") == 0
+
+
+def test_acked_job_entry_is_deleted(redis_client: redis.Redis) -> None:
+    q = RedisStreamsQueue(redis_client)
+    _enqueue(q)
+    claimed = q.claim("w1", block_ms=50)
+    assert claimed is not None
+    q.ack(claimed)
+    assert redis_client.xlen("jobs:connector.validate") == 0
+    assert redis_client.xrange("jobs:connector.validate") == []

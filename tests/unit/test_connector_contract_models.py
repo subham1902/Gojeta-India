@@ -538,6 +538,8 @@ def make_connector(
     Fake.config_model = config_model  # type: ignore[attr-defined]
     Fake.required_permissions = ["chat:invoke"]  # type: ignore[attr-defined]
     Fake.limitations = ["fake only"]  # type: ignore[attr-defined]
+    Fake.target_field = "base_url"  # type: ignore[attr-defined]
+    Fake.required_capabilities = frozenset({"chat"})  # type: ignore[attr-defined]
     for name in (
         "validate_connection",
         "discover_capabilities",
@@ -624,6 +626,22 @@ def test_registry_rejects_loose_config_model_and_missing_metadata() -> None:
         reg.register(cls2)
 
 
+def test_registry_rejects_bad_target_field_and_capabilities() -> None:
+    reg = Registry()
+    cls = make_connector()
+    cls.target_field = "not_a_field"  # type: ignore[attr-defined]
+    with pytest.raises(ValueError, match="target_field"):
+        reg.register(cls)
+    cls2 = make_connector()
+    cls2.required_capabilities = {"chat"}  # type: ignore[attr-defined]
+    with pytest.raises(ValueError, match="required_capabilities"):
+        reg.register(cls2)
+    cls3 = make_connector()
+    del cls3.target_field  # type: ignore[attr-defined]
+    with pytest.raises(ValueError, match="target_field"):
+        reg.register(cls3)
+
+
 def test_list_types_sorted_with_schema() -> None:
     reg = Registry()
     reg.register(make_connector(connector_type="rag.b"))
@@ -639,6 +657,7 @@ def test_list_types_sorted_with_schema() -> None:
     assert first.family is c.ConnectorFamily.llm
     assert first.required_permissions == ["chat:invoke"]
     assert first.limitations == ["fake only"]
+    assert first.target_field == "base_url" and first.required_capabilities == ["chat"]
     assert first.config_schema["properties"]["base_url"]["type"] == "string"
     json.dumps(first.config_schema)
 

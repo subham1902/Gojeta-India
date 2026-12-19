@@ -29,6 +29,7 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["compose: needs a running Compose stack (GOJETA_COMPOSE_TEST=1)"]
 
 [tool.ruff]
 line-length = 100

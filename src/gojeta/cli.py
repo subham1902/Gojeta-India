@@ -147,6 +147,23 @@ def rotate_kek(owner_url: str) -> int:
         engine.dispose()
 
 
+def gen_job_keys(key_id: str = "k1") -> str:
+    """Render fresh job-protocol keys as KEY=value lines. Pure: nothing is stored or logged."""
+    from gojeta.common.jobs.grants import generate_x25519_keypair
+    from gojeta.common.jobs.signing import generate_keypair
+
+    signing_private, signing_public = generate_keypair()
+    worker_private, worker_public = generate_x25519_keypair()
+    return (
+        "# Local setup only. Put these in your untracked .env; never commit them.\n"
+        f"GOJETA_JOB_SIGNING_KEY={signing_private}\n"
+        f"GOJETA_JOB_SIGNING_KEY_ID={key_id}\n"
+        f"GOJETA_JOB_VERIFY_KEYS={key_id}={signing_public}\n"
+        f"GOJETA_WORKER_JOB_PUBLIC_KEY={worker_public}\n"
+        f"GOJETA_WORKER_JOB_PRIVATE_KEY={worker_private}\n"
+    )
+
+
 def render_openapi() -> str:
     """Deterministic OpenAPI JSON for the app; needs no database or secrets."""
     import json
@@ -177,6 +194,10 @@ def run_cli(argv: Sequence[str] | None = None, *, admin_url: str | None = None) 
     sub.add_parser(
         "rotate-kek", help="re-encrypt secrets from GOJETA_SECRET_KEK_OLD to the new KEK"
     )
+    gen = sub.add_parser(
+        "gen-job-keys", help="print new job signing and worker grant keys (stdout only)"
+    )
+    gen.add_argument("--key-id", default="k1")
     exp = sub.add_parser("export-openapi", help="write the OpenAPI schema as deterministic JSON")
     exp.add_argument("--out", default="docs/api/openapi.json")
     args = parser.parse_args(argv)
@@ -190,19 +211,19 @@ def run_cli(argv: Sequence[str] | None = None, *, admin_url: str | None = None) 
         )
         print("db-bootstrap: ok")
     elif args.command == "purge-idempotency":
-        from gojeta.common.config import get_settings
+        from gojeta.common.config import get_settings, require_migration_url
 
         print(
-            f"purge-idempotency: deleted {purge_idempotency(get_settings().migration_database_url)}"
+            f"purge-idempotency: deleted {purge_idempotency(require_migration_url(get_settings()))}"
         )
     elif args.command == "rotate-kek":
         from sqlalchemy.exc import SQLAlchemyError
 
-        from gojeta.common.config import get_settings
+        from gojeta.common.config import get_settings, require_migration_url
         from gojeta.control_plane.secrets.store import SecretDecryptError, SecretStoreConfigError
 
         try:
-            count = rotate_kek(get_settings().migration_database_url)
+            count = rotate_kek(require_migration_url(get_settings()))
         except SecretStoreConfigError as e:
             print(f"rotate-kek failed: {e}", file=sys.stderr)
             return 1
@@ -210,6 +231,8 @@ def run_cli(argv: Sequence[str] | None = None, *, admin_url: str | None = None) 
             print(f"rotate-kek failed: {type(e).__name__}", file=sys.stderr)
             return 1
         print(f"rotate-kek: re-encrypted {count}")
+    elif args.command == "gen-job-keys":
+        sys.stdout.write(gen_job_keys(args.key_id))
     elif args.command == "export-openapi":
         export_openapi(args.out)
         print(f"export-openapi: wrote {args.out}")
