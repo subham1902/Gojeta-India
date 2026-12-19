@@ -448,7 +448,7 @@ An opus review of this plan (19 Dec 2026) found 6 Critical and 16 Important issu
   - `main()` is `python -m gojeta.control_plane.scheduler`.
   - It acts as `actor_type="service"`. A system lookup lists connectors across orgs through a new owner-side `SECURITY DEFINER` function `scheduler_list_health_targets()` that returns only `(organisation_id, connector_id)`. Migration `0007_scheduler_lookup.py` adds it, mirroring `auth_lookup`.
 
-- [ ] **Step 1: Write failing tests:**
+- [x] **Step 1: Write failing tests:**
   - `test_end_to_end_validate_activates_connector`: API create, authorise, validate; the in-process worker then runs `run_once`, the ingestor runs `ingest_once`, and the connector is `active` with capabilities.
   - `test_end_to_end_invalid_key_fails_with_auth_reason` (`status_reason == "ConnectorAuthError"`).
   - `test_ingestor_is_idempotent_and_ignores_results_for_revoked`.
@@ -457,10 +457,10 @@ An opus review of this plan (19 Dec 2026) found 6 Critical and 16 Important issu
   - `test_three_failed_health_checks_degrade_then_recover`.
   - `test_scheduler_enqueues_only_covered_active_connectors`.
   - `test_scheduler_lookup_function_exposes_only_ids`.
-- [ ] **Step 2: Run.** Expected: FAIL.
-- [ ] **Step 3: Implement** the ingestor, the scheduler and migration 0007.
-- [ ] **Step 4: Run** the new tests, the alembic round trip (head 0007) and the gates. Expected: PASS.
-- [ ] **Step 5: Commit** `M4.6: result ingestor, health scheduler, end-to-end lifecycle`
+- [x] **Step 2: Run.** Expected: FAIL.
+- [x] **Step 3: Implement** the ingestor, the scheduler and migration 0007.
+- [x] **Step 4: Run** the new tests, the alembic round trip (head 0007) and the gates. Expected: PASS.
+- [x] **Step 5: Commit** `M4.6: result ingestor, health scheduler, end-to-end lifecycle`
 
 ---
 
@@ -646,7 +646,7 @@ An opus review of this plan (19 Dec 2026) found 6 Critical and 16 Important issu
 - `SignedJob` carries `envelope_b64` (raw canonical bytes) instead of a parsed `envelope`. `payload.connector_id` is required. `JobLimits` carries the authorisation scope. `JobQueue` has no `nack`, and `enqueue` and `claim` return entry handles.
 - Coverage is checked per `required_permissions` URL (scheme, host and path), which is stricter than ROADMAP's host rule.
 - Redelivery of a verified job is terminal (`worker_lost`) instead of a retry.
-- `scheduler_list_health_targets()` is a second, IDs-only RLS bypass.
+- `scheduler_list_health_targets()` and `ingestor_list_expired_jobs()` are the second and third RLS bypasses, both IDs-only (G-ADR-024 item 5).
 - The operator kill-switch endpoint (G-ADR-018 `POST /v1/admin/killswitch`) is deferred to M8 (operator access). In M4, kill-switch keys are set with `redis-cli` (documented).
 - The job protocol and queue live in `gojeta.common.jobs`, not in `gojeta.execution.job_protocol` or `gojeta.execution.queue` (G-ADR-024).
 - The health scheduler lives in `gojeta.control_plane.scheduler` (G-ADR-024), using a `SECURITY DEFINER` lookup (migration 0007).
@@ -665,11 +665,20 @@ An opus review of this plan (19 Dec 2026) found 6 Critical and 16 Important issu
   - Extra worker error codes: `unsupported_connector_type`, `invalid_config`, `deadline_exceeded`, `worker_error`.
   - Counter charging is synchronous with a 2 s Redis socket timeout (`socket_timeout` and `socket_connect_timeout`), not via `asyncio.to_thread`, because the `LimitGuard` contract hook is sync. A stalled Redis becomes a `RedisError` and the job fails with `worker_error`.
   - `with_url_guard` composes: a derived client runs the previous guard, then the new one, so it can only narrow scope.
+- Task 6 (implementation notes):
+  - The expiry sweep enumerates expired jobs through `ingestor_list_expired_jobs()` (migration 0007, IDs only), a third RLS bypass the plan did not name. Owner review requested.
+  - The ingestor locks the job row with `SELECT … FOR UPDATE` and finishes it with one `UPDATE` in the same transaction (same atomicity as `UPDATE … RETURNING`, but it can drop invalid results without touching the row).
+  - A result with a bad shape, a mismatched `job_type`/`job_id`, or an org that cannot see the job is acked and dropped (metrics `invalid_result`, `unknown_job`); the job stays `issued` and the expiry sweep ends it.
+  - A validate result is also discarded as `superseded` when a newer validate job exists for the connector (suspend then re-validate while the first job is in flight). The sweep skips superseded jobs for the same reason.
+  - A `cancelled` validate result fails the connector with the cancel reason (otherwise it would stay `validating`). A `cancelled` health result changes nothing.
+  - Health failures 1 and 2 only count; the third applies `health_failed_third`. An expired health job counts as a failure. Recovery is audited as `connector.health_recovered` (an action not in the plan's list).
+  - Capabilities are stored as `{"supported": [...]}`. Worker-supplied codes written to `status_reason` are reduced to `[A-Za-z0-9_.:-]`, at most 64 characters.
+  - Metrics are in-process counters on `ResultIngestor.metrics` and `HealthScheduler.metrics` until Task 9 exposes them.
 - `test.execute` jobs are defined in the protocol, but the worker answers them `unsupported_job_type` until M6.
 
 ## Exit checklist (ROADMAP M4)
-- [ ] Register, validate, activate and revoke work end to end through a real worker (Task 6 tests, Task 5 process test)
-- [ ] Job tampering, expiry, replay, unknown key and revoked authorisation are rejected (`tests/security/test_job_protocol.py`, Task 6)
+- [x] Register, validate, activate and revoke work end to end through a real worker (Task 6 tests, Task 5 process test)
+- [x] Job tampering, expiry, replay, unknown key and revoked authorisation are rejected (`tests/security/test_job_protocol.py`, Task 6)
 - [ ] The worker cannot reach Postgres (by name, gateway or host), cannot run privileged Redis commands, and is refused the metadata IP by SafeHttpClient; it runs non-root with a read-only filesystem (`test_compose_isolation.py` in CI). Raw-socket metadata blocking is documented as a deployment control.
 - [ ] No secret appears in API responses, logs, job results, dead letters or metrics (planted-secret tests in Tasks 4, 5 and 9)
 - [ ] An Anthropic connector passes the contract suite, and the keyless live probe exists, is excluded from CI and, where the owner allows it, has been run with its real output in the PR (Task 8)

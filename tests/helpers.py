@@ -36,7 +36,10 @@ def auth(key: str) -> dict[str, str]:
 
 
 def owner_sql(owner_url: str, org: str, sql: str, **params: Any) -> list[Any]:
-    """Run SQL as the owner role inside `org`'s context (owner is also subject to FORCE RLS)."""
+    """Run SQL as the owner role inside `org`'s context (owner is also subject to FORCE RLS).
+
+    The owner-only lookup policies (api_keys, secrets, connectors, connector_jobs) let the owner
+    read those tables across orgs, so filter them by `organisation_id` explicitly."""
     engine = create_engine(owner_url)
     try:
         with engine.begin() as c:

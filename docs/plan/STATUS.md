@@ -8,7 +8,7 @@ Update this file in every PR. Status values: `done`, `in progress`, `next`, `pla
 | M1 | Repo hardening and enforced boundaries | done | none (recorded in ROADMAP) | #1 |
 | M2 | Tenancy kernel | done | [M02-tenancy-kernel.md](milestones/M02-tenancy-kernel.md) | #1, #2 |
 | M3 | Connector contract, secrets, safe egress, LLM connector | **done** (secret-storage decision recorded in [G-ADR-023](../adr/G-ADR-023.md)) | [M03-connectors-secrets-egress.md](milestones/M03-connectors-secrets-egress.md) | [#8](https://github.com/subham1902/Gojeta-India/pull/8) (plan), [#9](https://github.com/subham1902/Gojeta-India/pull/9) (implementation) |
-| M4 | Execution skeleton, authorisations, connector lifecycle | **in progress**: tasks 1-5 of 10 done (queue decided: [G-ADR-024](../adr/G-ADR-024.md)) | [M04-execution-skeleton.md](milestones/M04-execution-skeleton.md) | [#10](https://github.com/subham1902/gojeta-india/pull/10) |
+| M4 | Execution skeleton, authorisations, connector lifecycle | **in progress**: tasks 1-6 of 10 done (queue decided: [G-ADR-024](../adr/G-ADR-024.md)) | [M04-execution-skeleton.md](milestones/M04-execution-skeleton.md) | [#10](https://github.com/subham1902/gojeta-india/pull/10) |
 | M5 | Unified AI system registry | planned | to be written | |
 | M6 | Assessments and execution engine | planned (needs G-ADR-022 decided) | to be written | |
 | M7 | Findings, evidence, reports: Slice A | planned (needs object-storage decision) | to be written | |
@@ -22,13 +22,14 @@ Update this file in every PR. Status values: `done`, `in progress`, `next`, `pla
 | M15 | Continuous assurance | planned | to be written | |
 | M16 | Enterprise expansion | planned | to be written | |
 
-## Last verified state (19 Dec 2026, M4 task 5, branch `claude/project-thread-dgae0j` on top of `claude/m04-execution-skeleton`)
-- `ruff check .`: pass; `ruff format --check .`: 163 files formatted. `mypy` (strict): no issues in 66 source files. `lint-imports`: 5 contracts kept, 0 broken. `pytest` (with `GOJETA_REQUIRE_DB=1`): 844 passed, 1 warning.
-- Alembic upgrade head, downgrade base, upgrade head against Postgres 16: pass (head is 0006).
-- Web: lint, typecheck and build pass. `docs/api/openapi.json` regenerated and matches the app.
+## Last verified state (19 Dec 2026, M4 task 6, branch `claude/project-thread-dgae0j` on top of `claude/m04-execution-skeleton`)
+- `ruff check .`: pass; `ruff format --check .`: 170 files formatted. `mypy` (strict): no issues in 68 source files. `lint-imports`: 5 contracts kept, 0 broken. `pytest`: 873 passed, 1 warning (after merging the task 5 review fixes).
+- Alembic upgrade head, downgrade base, upgrade head against Postgres 16: pass (head is 0007).
+- Web: unchanged since task 5 (lint, typecheck and build passed then). No API change, so `docs/api/openapi.json` is unchanged.
 
 ## Open issues (M4, so far)
-- Connector results are not ingested yet (Task 6): the worker posts results on the `results` stream, but a connector stays in `validating` until the ingestor and its expiry sweep exist.
+- Migration 0007 adds a third IDs-only RLS bypass, `ingestor_list_expired_jobs()`, for the expiry sweep (G-ADR-024 item 5). Needs owner review.
+- A result that raises while being applied (for example the database is down) stays pending and is retried after the 5-minute `XAUTOCLAIM` idle time, with no cap; a poison result would retry forever. Ingestor and scheduler metrics are in-process counters until Task 9.
 - The worker's `AuthorisedLimitGuard` charges counters synchronously inside the event loop with a 2 s Redis socket timeout (not via `asyncio.to_thread`; the contract hook is sync). A stall blocks that job's loop for up to 2 s per call, then the job fails as `worker_error`.
 - A failed revoke commit after the Redis write leaves a `revoked` kill-switch marker on a live connector; it fails safe (the worker refuses its jobs) but needs an operator to clear it.
 - A failed suspend commit after the Redis write leaves a `suspended` kill-switch marker on a still-active connector; it fails safe (the worker refuses its jobs) but needs an operator to clear it.
@@ -36,7 +37,7 @@ Update this file in every PR. Status values: `done`, `in progress`, `next`, `pla
 ## Open issues (M3)
 - The local secret store is dev-only until the M9 KMS decision; no real customer credentials before then.
 - The `allow_private_networks` runner path is M13; the cloud code path hard-codes it off.
-- Health-job credential grants must be issued by a control-plane component acting with `actor_type="service"` (Task 6 scheduler).
+- Closed in M4 task 6: health-job credential grants are issued by `gojeta.control_plane.scheduler` acting with `actor_type="service"`.
 - Closed in M4 task 4: failed credential reads are now audited durably through `gojeta.control_plane.secrets.resolve.resolve_credential`.
 - `HttpTransportError` (TLS failure, bad gzip, too many redirects) maps to a retryable `ConnectorTimeout` per the plan; reconsider a non-retryable transport error in a later milestone.
 - The `StarletteDeprecationWarning` (one warning) comes from the httpx `TestClient`.

@@ -1,0 +1,294 @@
+"""End-to-end connector lifecycle (M4 Task 6): API -> dispatcher -> worker -> ingestor."""
+
+import threading
+
+from helpers import MintOrg
+from lifecycle_factory import (
+    RESULTS_STREAM,
+    SCOPES,
+    World,
+    activate,
+    healthy,
+    issue_health_job,
+    post_result,
+    setup_connector,
+    stream_results,
+    unreachable,
+    validate,
+)
+from worker_factory import run_once
+
+# ---------------------------------------------------------------- end to end
+
+
+def test_end_to_end_validate_activates_connector(world: World) -> None:
+    cid, _ = setup_connector(world)
+    activate(world, cid)
+    c = world.get(cid)
+    assert c["status_reason"] is None
+    assert "chat" in c["capabilities"]["supported"]
+    assert c["last_validated_at"] is not None
+    (job,) = world.jobs(cid)
+    assert job.status == "completed"
+    actions = [
+        r[0]
+        for r in world.sql(
+            "SELECT action FROM audit_events WHERE resource_id = :c ORDER BY occurred_at, id",
+            c=cid,
+        )
+    ]
+    assert actions[-1] == "connector.validated"
+    (actor,) = world.sql(
+        "SELECT actor_type, actor_id FROM audit_events WHERE action = 'connector.validated'"
+        " AND resource_id = :c",
+        c=cid,
+    )
+    assert tuple(actor) == ("service", "ingestor")
+
+
+def test_end_to_end_invalid_key_fails_with_auth_reason(world: World) -> None:
+    cid, _ = setup_connector(world, credential="sk-WRONG-key")
+    validate(world, cid)
+    res = run_once(world.env)
+    assert res is not None and res.status == "failed"
+    assert world.ingestor.ingest_once(10) == 1
+    c = world.get(cid)
+    assert c["status"] == "failed"
+    assert c["status_reason"] == "ConnectorAuthError"
+
+
+def test_ingestor_is_idempotent_and_ignores_results_for_revoked(world: World) -> None:
+    cid, _ = setup_connector(world)
+    validate(world, cid)
+    assert run_once(world.env) is not None
+    (_entry_id, fields), *_ = stream_results(world)
+    # Revoke before the result is ingested: the stale result must not leave `revoked`.
+    r = world.post(f"/v1/connectors/{cid}/revoke")
+    assert r.status_code == 200, r.text
+    assert world.ingestor.ingest_once(10) == 1
+    assert world.get(cid)["status"] == "revoked"
+    (job,) = world.jobs(cid)
+    assert (job.status, job.error_code) == ("discarded", "connector_revoked")
+    # Replay the same result: acked as a duplicate, nothing changes.
+    world.env.r.xadd(RESULTS_STREAM, fields)
+    assert world.ingestor.ingest_once(10) == 1
+    assert world.ingestor.metrics["duplicate"] == 1
+    assert world.get(cid)["status"] == "revoked"
+    assert stream_results(world) == []
+
+
+def test_job_for_revoked_authorisation_is_rejected(world: World) -> None:
+    cid, aid = setup_connector(world)
+    validate(world, cid)
+    assert run_once(world.env) is not None
+    r = world.post(f"/v1/authorisations/{aid}/revoke", json={"reason": "engagement ended"})
+    assert r.status_code == 200, r.text
+    # In-flight result: discarded, connector unchanged.
+    assert world.ingestor.ingest_once(10) == 1
+    (job,) = world.jobs(cid)
+    assert (job.status, job.error_code) == ("discarded", "authorisation_revoked")
+    assert world.get(cid)["status"] == "validating"
+    # Dispatch side: no covering authorisation any more, so validate issues nothing.
+    world.sql(
+        "UPDATE connectors SET status = 'failed' WHERE id = :c",
+        c=cid,
+    )
+    r = world.post(f"/v1/connectors/{cid}/validate")
+    assert r.status_code == 403, r.text
+    assert len(world.jobs(cid)) == 1
+
+
+def test_result_with_wrong_org_is_dropped(world: World, mint_org: MintOrg) -> None:
+    cid, _ = setup_connector(world)
+    validate(world, cid)
+    (job,) = world.jobs(cid)
+    other = mint_org(scopes=SCOPES)
+    post_result(
+        world,
+        job.id,
+        "connector.validate",
+        org=other.org_id,
+        result={
+            "validation": {"ok": True, "checks": [], "message": None},
+            "capabilities": ["chat"],
+        },
+    )
+    assert world.ingestor.ingest_once(10) == 1
+    assert world.ingestor.metrics["unknown_job"] == 1
+    assert world.get(cid)["status"] == "validating"
+    assert world.jobs(cid)[0].status == "issued"
+    assert stream_results(world) == []
+
+
+def test_result_with_invalid_shape_is_dropped(world: World) -> None:
+    cid, _ = setup_connector(world)
+    validate(world, cid)
+    (job,) = world.jobs(cid)
+    post_result(world, job.id, "connector.validate", result={"validation": "yes"})
+    post_result(
+        world,
+        job.id,
+        "connector.validate",
+        result={"validation": {"ok": True, "checks": [], "message": "x" * 20000},
+                "capabilities": ["chat"]},
+    )  # fmt: skip
+    post_result(world, job.id, "connector.health", result=healthy())  # job_type mismatch
+    assert world.ingestor.ingest_once(10) == 3
+    assert world.ingestor.metrics["invalid_result"] == 3
+    assert world.get(cid)["status"] == "validating"
+    assert world.jobs(cid)[0].status == "issued"
+
+
+def test_missing_required_capability_fails(world: World) -> None:
+    cid, _ = setup_connector(world)
+    validate(world, cid)
+    (job,) = world.jobs(cid)
+    post_result(
+        world,
+        job.id,
+        "connector.validate",
+        result={"validation": {"ok": True, "checks": [], "message": None},
+                "capabilities": ["system_prompt"]},
+    )  # fmt: skip
+    world.ingestor.ingest_once(10)
+    c = world.get(cid)
+    assert (c["status"], c["status_reason"]) == ("failed", "missing_capability:chat")
+
+
+def test_failed_validation_check_names_reason(world: World) -> None:
+    cid, _ = setup_connector(world)
+    validate(world, cid)
+    (job,) = world.jobs(cid)
+    checks = [{"name": "reachable", "ok": True}, {"name": "model listed", "ok": False}]
+    post_result(
+        world,
+        job.id,
+        "connector.validate",
+        result={"validation": {"ok": False, "checks": checks, "message": None},
+                "capabilities": []},
+    )  # fmt: skip
+    world.ingestor.ingest_once(10)
+    c = world.get(cid)
+    assert (c["status"], c["status_reason"]) == ("failed", "validation_failed:model_listed")
+
+
+# ---------------------------------------------------------------- health
+
+
+def test_three_failed_health_checks_degrade_then_recover(world: World) -> None:
+    cid, aid = setup_connector(world)
+    activate(world, cid)
+    for n in (1, 2):
+        post_result(world, issue_health_job(world, cid, aid), "connector.health",
+                    result=unreachable())  # fmt: skip
+        world.ingestor.ingest_once(10)
+        c = world.get(cid)
+        assert (c["status"], c["consecutive_health_failures"]) == ("active", n)
+    post_result(world, issue_health_job(world, cid, aid), "connector.health",
+                status="failed", error_code="ConnectorTimeout")  # fmt: skip
+    world.ingestor.ingest_once(10)
+    c = world.get(cid)
+    assert (c["status"], c["status_reason"]) == ("degraded", "health_degraded")
+    assert c["consecutive_health_failures"] == 3
+    assert c["last_health"]["detail"] == "ConnectorTimeout"
+    # A cancelled health job is not a signal.
+    post_result(world, issue_health_job(world, cid, aid), "connector.health",
+                status="cancelled", error_code="killswitch")  # fmt: skip
+    world.ingestor.ingest_once(10)
+    assert world.get(cid)["consecutive_health_failures"] == 3
+    post_result(world, issue_health_job(world, cid, aid), "connector.health", result=healthy())
+    world.ingestor.ingest_once(10)
+    c = world.get(cid)
+    assert (c["status"], c["status_reason"], c["consecutive_health_failures"]) == (
+        "active",
+        None,
+        0,
+    )
+    actions = {
+        r[0] for r in world.sql("SELECT action FROM audit_events WHERE resource_id = :c", c=cid)
+    }
+    assert {"connector.health_degraded", "connector.health_recovered"} <= actions
+
+
+def test_health_result_after_suspend_is_discarded(world: World) -> None:
+    cid, aid = setup_connector(world)
+    activate(world, cid)
+    job_id = issue_health_job(world, cid, aid)
+    r = world.post(f"/v1/connectors/{cid}/suspend")
+    assert r.status_code == 200, r.text
+    post_result(world, job_id, "connector.health", result=healthy())
+    world.ingestor.ingest_once(10)
+    assert world.get(cid)["status"] == "suspended"
+    job = next(j for j in world.jobs(cid) if j.id == job_id)
+    assert (job.status, job.error_code) == ("discarded", "invalid_transition")
+
+
+def _race(w: World, cid: str) -> list[BaseException]:
+    barrier = threading.Barrier(2)
+    errors: list[BaseException] = []
+
+    def ingest() -> None:
+        try:
+            barrier.wait()
+            w.ingestor.ingest_once(10)
+        except BaseException as e:  # noqa: BLE001
+            errors.append(e)
+
+    def revoke() -> None:
+        try:
+            barrier.wait()
+            r = w.post(f"/v1/connectors/{cid}/revoke")
+            assert r.status_code == 200, r.text
+        except BaseException as e:  # noqa: BLE001
+            errors.append(e)
+
+    threads = [threading.Thread(target=ingest), threading.Thread(target=revoke)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(30)
+    return errors
+
+
+def test_concurrent_revoke_and_result_never_leaves_revoked(world: World) -> None:
+    for _ in range(5):
+        cid, _ = setup_connector(world)
+        validate(world, cid)
+        assert run_once(world.env) is not None
+        assert _race(world, cid) == []
+        world.ingestor.ingest_once(10)  # anything left pending
+        assert world.get(cid)["status"] == "revoked"
+
+
+# ---------------------------------------------------------------- expiry sweep
+
+
+def test_expired_issued_job_fails_connector(world: World) -> None:
+    cid, _ = setup_connector(world)
+    validate(world, cid)
+    (job,) = world.jobs(cid)
+    world.sql(
+        "UPDATE connector_jobs SET issued_at = now() - interval '20 minutes',"
+        " expires_at = now() - interval '2 minutes' WHERE id = :j",
+        j=job.id,
+    )
+    world.ingestor.ingest_once(10)
+    (job,) = world.jobs(cid)
+    assert (job.status, job.error_code) == ("failed", "expired_no_result")
+    c = world.get(cid)
+    assert (c["status"], c["status_reason"]) == ("failed", "expired_no_result")
+    assert world.ingestor.metrics["expired"] == 1
+
+
+def test_job_within_grace_is_not_swept(world: World) -> None:
+    cid, _ = setup_connector(world)
+    validate(world, cid)
+    (job,) = world.jobs(cid)
+    world.sql(
+        "UPDATE connector_jobs SET issued_at = now() - interval '20 minutes',"
+        " expires_at = now() - interval '30 seconds' WHERE id = :j",
+        j=job.id,
+    )
+    world.ingestor.ingest_once(10)
+    assert world.jobs(cid)[0].status == "issued"
+    assert world.get(cid)["status"] == "validating"
