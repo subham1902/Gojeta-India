@@ -8,6 +8,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from gojeta.api.envelope import RequestIdMiddleware, envelope, register_error_handlers
 from gojeta.api.routes.api_keys import router as api_keys_router
 from gojeta.api.routes.audit_events import router as audit_events_router
+from gojeta.api.routes.authorisations import router as authorisations_router
 from gojeta.api.routes.organisations import router as organisations_router
 from gojeta.api.routes.projects import router as projects_router
 from gojeta.common.config import get_settings
@@ -49,6 +50,7 @@ def create_app() -> FastAPI:
     application.include_router(projects_router)
     application.include_router(api_keys_router)
     application.include_router(audit_events_router)
+    application.include_router(authorisations_router)
     return application
 
 

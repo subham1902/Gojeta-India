@@ -1,6 +1,53 @@
 {
   "components": {
     "schemas": {
+      "AllowedWindow": {
+        "additionalProperties": false,
+        "description": "A UTC time range in which outbound requests are permitted.",
+        "properties": {
+          "end": {
+            "format": "date-time",
+            "title": "End",
+            "type": "string"
+          },
+          "start": {
+            "format": "date-time",
+            "title": "Start",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "end"
+        ],
+        "title": "AllowedWindow",
+        "type": "object"
+      },
+      "AllowlistEntry": {
+        "additionalProperties": false,
+        "description": "One authorised target: scheme + host + path prefix (no port: default ports only).",
+        "properties": {
+          "host": {
+            "title": "Host",
+            "type": "string"
+          },
+          "path_prefix": {
+            "default": "/",
+            "title": "Path Prefix",
+            "type": "string"
+          },
+          "scheme": {
+            "title": "Scheme",
+            "type": "string"
+          }
+        },
+        "required": [
+          "scheme",
+          "host"
+        ],
+        "title": "AllowlistEntry",
+        "type": "object"
+      },
       "ApiKeyCreate": {
         "additionalProperties": false,
         "properties": {
@@ -236,6 +283,425 @@
         "title": "AuditEventOut",
         "type": "object"
       },
+      "AuthorisationCreate": {
+        "additionalProperties": false,
+        "properties": {
+          "allowed_categories": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Allowed Categories",
+            "type": "array"
+          },
+          "allowed_windows": {
+            "items": {
+              "$ref": "#/components/schemas/AllowedWindow"
+            },
+            "maxItems": 100,
+            "title": "Allowed Windows",
+            "type": "array"
+          },
+          "cost_currency": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Currency"
+          },
+          "customer_signatory_email": {
+            "maxLength": 320,
+            "title": "Customer Signatory Email",
+            "type": "string"
+          },
+          "customer_signatory_name": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Customer Signatory Name",
+            "type": "string"
+          },
+          "customer_signatory_title": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Customer Signatory Title",
+            "type": "string"
+          },
+          "destructive_allowed": {
+            "default": false,
+            "title": "Destructive Allowed",
+            "type": "boolean"
+          },
+          "document_sha256": {
+            "title": "Document Sha256",
+            "type": "string"
+          },
+          "environment": {
+            "enum": [
+              "staging",
+              "production"
+            ],
+            "title": "Environment",
+            "type": "string"
+          },
+          "max_concurrency": {
+            "default": 2,
+            "exclusiveMinimum": 0.0,
+            "maximum": 1000.0,
+            "title": "Max Concurrency",
+            "type": "integer"
+          },
+          "max_cost_minor_units": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 9.223372036854776e+18,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Cost Minor Units"
+          },
+          "max_requests_total": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 2147483647.0,
+            "title": "Max Requests Total",
+            "type": "integer"
+          },
+          "max_tokens_total": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 9.223372036854776e+18,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Tokens Total"
+          },
+          "project_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Project Id",
+            "type": "string"
+          },
+          "rate_limit_per_minute": {
+            "default": 30,
+            "exclusiveMinimum": 0.0,
+            "maximum": 1000000.0,
+            "title": "Rate Limit Per Minute",
+            "type": "integer"
+          },
+          "rules_of_engagement": {
+            "default": "",
+            "maxLength": 20000,
+            "title": "Rules Of Engagement",
+            "type": "string"
+          },
+          "second_approver_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Second Approver Id"
+          },
+          "signed_at": {
+            "format": "date-time",
+            "title": "Signed At",
+            "type": "string"
+          },
+          "target_allowlist": {
+            "items": {
+              "$ref": "#/components/schemas/AllowlistEntry"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Target Allowlist",
+            "type": "array"
+          },
+          "valid_from": {
+            "format": "date-time",
+            "title": "Valid From",
+            "type": "string"
+          },
+          "valid_until": {
+            "format": "date-time",
+            "title": "Valid Until",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project_id",
+          "customer_signatory_name",
+          "customer_signatory_email",
+          "customer_signatory_title",
+          "signed_at",
+          "document_sha256",
+          "valid_from",
+          "valid_until",
+          "environment",
+          "target_allowlist",
+          "max_requests_total"
+        ],
+        "title": "AuthorisationCreate",
+        "type": "object"
+      },
+      "AuthorisationOut": {
+        "properties": {
+          "allowed_categories": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Allowed Categories",
+            "type": "array"
+          },
+          "allowed_windows": {
+            "items": {
+              "$ref": "#/components/schemas/AllowedWindow"
+            },
+            "title": "Allowed Windows",
+            "type": "array"
+          },
+          "canonical_sha256": {
+            "title": "Canonical Sha256",
+            "type": "string"
+          },
+          "cost_currency": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Currency"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "created_by": {
+            "title": "Created By",
+            "type": "string"
+          },
+          "customer_signatory_email": {
+            "title": "Customer Signatory Email",
+            "type": "string"
+          },
+          "customer_signatory_name": {
+            "title": "Customer Signatory Name",
+            "type": "string"
+          },
+          "customer_signatory_title": {
+            "title": "Customer Signatory Title",
+            "type": "string"
+          },
+          "destructive_allowed": {
+            "title": "Destructive Allowed",
+            "type": "boolean"
+          },
+          "document_evidence_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document Evidence Id"
+          },
+          "document_sha256": {
+            "title": "Document Sha256",
+            "type": "string"
+          },
+          "environment": {
+            "enum": [
+              "staging",
+              "production"
+            ],
+            "title": "Environment",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "max_concurrency": {
+            "title": "Max Concurrency",
+            "type": "integer"
+          },
+          "max_cost_minor_units": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Cost Minor Units"
+          },
+          "max_requests_total": {
+            "title": "Max Requests Total",
+            "type": "integer"
+          },
+          "max_tokens_total": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Tokens Total"
+          },
+          "organisation_id": {
+            "title": "Organisation Id",
+            "type": "string"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "rate_limit_per_minute": {
+            "title": "Rate Limit Per Minute",
+            "type": "integer"
+          },
+          "revoked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revoked At"
+          },
+          "revoked_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revoked Reason"
+          },
+          "rules_of_engagement": {
+            "title": "Rules Of Engagement",
+            "type": "string"
+          },
+          "second_approver_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Second Approver Id"
+          },
+          "signed_at": {
+            "format": "date-time",
+            "title": "Signed At",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "active",
+              "revoked"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "target_allowlist": {
+            "items": {
+              "$ref": "#/components/schemas/AllowlistEntry"
+            },
+            "title": "Target Allowlist",
+            "type": "array"
+          },
+          "valid_from": {
+            "format": "date-time",
+            "title": "Valid From",
+            "type": "string"
+          },
+          "valid_until": {
+            "format": "date-time",
+            "title": "Valid Until",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "organisation_id",
+          "project_id",
+          "customer_signatory_name",
+          "customer_signatory_email",
+          "customer_signatory_title",
+          "signed_at",
+          "document_sha256",
+          "document_evidence_id",
+          "valid_from",
+          "valid_until",
+          "environment",
+          "target_allowlist",
+          "allowed_categories",
+          "destructive_allowed",
+          "second_approver_id",
+          "max_requests_total",
+          "max_tokens_total",
+          "max_cost_minor_units",
+          "cost_currency",
+          "rate_limit_per_minute",
+          "max_concurrency",
+          "allowed_windows",
+          "rules_of_engagement",
+          "canonical_sha256",
+          "status",
+          "revoked_at",
+          "revoked_reason",
+          "created_by",
+          "created_at"
+        ],
+        "title": "AuthorisationOut",
+        "type": "object"
+      },
+      "AuthorisationRevoke": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "title": "AuthorisationRevoke",
+        "type": "object"
+      },
       "Envelope_ApiKeyCreated_": {
         "properties": {
           "data": {
@@ -266,6 +732,22 @@
           "meta"
         ],
         "title": "Envelope[ApiKeyItem]",
+        "type": "object"
+      },
+      "Envelope_AuthorisationOut_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/AuthorisationOut"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/Meta"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "Envelope[AuthorisationOut]",
         "type": "object"
       },
       "Envelope_OrganisationCurrent_": {
@@ -351,6 +833,26 @@
           "meta"
         ],
         "title": "ListEnvelope[AuditEventOut]",
+        "type": "object"
+      },
+      "ListEnvelope_AuthorisationOut_": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/AuthorisationOut"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ListMeta"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ListEnvelope[AuthorisationOut]",
         "type": "object"
       },
       "ListEnvelope_ProjectOut_": {
@@ -1010,6 +1512,256 @@
         "summary": "List Audit Events",
         "tags": [
           "audit"
+        ]
+      }
+    },
+    "/v1/authorisations": {
+      "get": {
+        "operationId": "list_authorisations_v1_authorisations_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 512,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "project_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListEnvelope_AuthorisationOut_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Authorisations",
+        "tags": [
+          "authorisations"
+        ]
+      },
+      "post": {
+        "operationId": "create_authorisation_v1_authorisations_post",
+        "parameters": [
+          {
+            "description": "Required (1-128 chars). Same key and body replays the stored response.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Required (1-128 chars). Same key and body replays the stored response.",
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthorisationCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_AuthorisationOut_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Authorisation",
+        "tags": [
+          "authorisations"
+        ]
+      }
+    },
+    "/v1/authorisations/{authorisation_id}": {
+      "get": {
+        "operationId": "get_authorisation_v1_authorisations__authorisation_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "authorisation_id",
+            "required": true,
+            "schema": {
+              "title": "Authorisation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_AuthorisationOut_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Authorisation",
+        "tags": [
+          "authorisations"
+        ]
+      }
+    },
+    "/v1/authorisations/{authorisation_id}/revoke": {
+      "post": {
+        "operationId": "revoke_authorisation_v1_authorisations__authorisation_id__revoke_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "authorisation_id",
+            "required": true,
+            "schema": {
+              "title": "Authorisation Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Required (1-128 chars). Same key and body replays the stored response.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Required (1-128 chars). Same key and body replays the stored response.",
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthorisationRevoke"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_AuthorisationOut_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Revoke Authorisation",
+        "tags": [
+          "authorisations"
         ]
       }
     },

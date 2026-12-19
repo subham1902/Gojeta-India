@@ -139,14 +139,18 @@ def mint_org(settings_for_db: Any) -> MintOrg:
     return _mint
 
 
-_IDEMPOTENT_POSTS = {"/v1/projects", "/v1/api-keys"}
+_IDEMPOTENT_POSTS = {"/v1/projects", "/v1/api-keys", "/v1/authorisations"}
 
 
 class _AutoKeyClient(TestClient):
     """TestClient that adds a fresh Idempotency-Key to idempotent POST creates when none is given."""
 
     def request(self, method: str, url: Any, **kwargs: Any) -> Any:  # type: ignore[override]
-        if method.upper() == "POST" and str(url).split("?")[0] in _IDEMPOTENT_POSTS:
+        path = str(url).split("?")[0]
+        if method.upper() == "POST" and (
+            path in _IDEMPOTENT_POSTS
+            or (path.startswith("/v1/authorisations/") and path.endswith("/revoke"))
+        ):
             headers = dict(kwargs.get("headers") or {})
             if not any(k.lower() == "idempotency-key" for k in headers):
                 headers["Idempotency-Key"] = f"auto-{uuid.uuid4().hex}"

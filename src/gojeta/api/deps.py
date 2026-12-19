@@ -1,12 +1,15 @@
 """FastAPI dependencies: authentication, scope checks and the per-request transaction."""
 
 from collections.abc import Callable, Iterator
+from functools import lru_cache
 from typing import Annotated
 
+import redis
 from fastapi import Depends, Request
 from sqlalchemy import Connection
 
 from gojeta.api.envelope import current_request_id
+from gojeta.common.config import get_settings
 from gojeta.common.errors import ApiError, ErrorCode
 from gojeta.control_plane.api_keys.service import (
     audit_scope_denied,
@@ -18,6 +21,18 @@ from gojeta.control_plane.context import RequestContext
 from gojeta.control_plane.db import tenant_transaction
 
 _MAX_UA = 512
+
+
+@lru_cache
+def _redis_for(url: str) -> redis.Redis:
+    return redis.Redis.from_url(
+        url, decode_responses=True, socket_connect_timeout=2, socket_timeout=2
+    )
+
+
+def get_redis() -> redis.Redis:
+    """Shared Redis client (decoded strings). Tests override this dependency."""
+    return _redis_for(get_settings().redis_url)
 
 
 def get_context(request: Request) -> RequestContext:
