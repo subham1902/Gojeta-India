@@ -3,6 +3,7 @@ import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
+import redis
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 from job_factory import NOW, make_envelope, make_limits
@@ -294,3 +295,24 @@ def test_signed_job_with_grant_verifies(
     out = verify_job(sign_job(env, private_key=key, key_id=KID), verify_keys=keys_for(key), now=NOW)
     assert out.credential_grant == grant
     assert datetime.now(UTC)  # keep import used
+
+
+def test_job_for_revoked_authorisation_is_rejected(redis_client: "redis.Redis") -> None:
+    """Worker side: `revoked:ath:{id}` set by the control plane stops the job before any
+    grant is opened or request sent (the dispatch side is covered in Task 6)."""
+    import asyncio
+
+    from fixtures.targets.fake_openai import make_app
+    from worker_factory import enqueue, envelope, make_env
+
+    app = make_app("echo")
+    app.state.requests.clear()
+    e = make_env(redis_client, app)
+    job = envelope(e)
+    redis_client.set(f"revoked:ath:{job.authorisation_id}", "1", ex=60)
+    enqueue(e, job)
+    res = asyncio.run(e.worker.run_once(block_ms=10))
+    assert res is not None and res.status == "failed"
+    assert res.error_code == "authorisation_revoked"
+    assert app.state.requests == []
+    assert redis_client.get(f"grant:{job.job_id}") is None

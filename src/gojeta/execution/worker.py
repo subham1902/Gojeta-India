@@ -1,0 +1,557 @@
+"""Isolated job worker (M4 Task 5, G-ADR-018, G-ADR-024).
+
+Entry point: ``python -m gojeta.execution.worker``. The worker has no database route and refuses
+to start if a database URL is in its environment. It only ever sees narrowly scoped signed jobs.
+
+Processing order for one claimed job:
+
+1. Verify the Ed25519 signature over the raw bytes, then parse. An unverifiable job (bad
+   signature, unknown key, malformed, unsupported type) is dead-lettered with its reason only:
+   its routing fields cannot be trusted, so no result is posted.
+2. Claim ``nonce:{nonce}`` (value ``{stream}:{entry_id}``). The same entry seen again means a
+   worker died mid-job: terminal ``worker_lost`` result. A different entry is a replay: dead
+   letter, no result (a forged failure must not overwrite the genuine job's outcome).
+3. Revocation and kill-switch keys: ``revoked:ath:{id}``, ``killswitch:connector:{id}``,
+   ``killswitch:global``.
+4. Claim ``grant:{job_id}`` then open the sealed credential (single use).
+5. Take an authorisation concurrency slot.
+6. Run the connector with an ``AuthorisedLimitGuard`` (window, validity, Redis counters), an HTTP
+   client that refuses any URL outside the allowlist (redirect hops included) and follows no
+   redirects, a deadline ``min(expires_at, now + deadline_s)`` and a cancel token driven by a
+   500 ms kill-switch watcher.
+7. Post a result scrubbed against the credential, then ack.
+
+The worker logs only ``job_id``, ``job_type`` and the outcome: never envelopes, configs, results
+or credentials.
+"""
+
+import asyncio
+import contextlib
+import logging
+import os
+import signal
+import socket
+import sys
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any
+
+import redis
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+from pydantic import ValidationError
+
+import gojeta.connectors  # noqa: F401  - registers the built-in connector types
+from gojeta.common.config import WorkerSettings
+from gojeta.common.jobs.grants import load_x25519_private_key, open_credential
+from gojeta.common.jobs.protocol import (
+    JobEnvelope,
+    JobLimits,
+    JobRejected,
+    JobResult,
+    b64url_decode,
+)
+from gojeta.common.jobs.queue import ClaimedJob, JobQueue, NonceStore, RedisStreamsQueue
+from gojeta.common.jobs.scope import covers_url
+from gojeta.common.jobs.signing import parse_verify_keys, verify_job
+from gojeta.common.net import HttpPolicy, SafeHttpClient, TargetNotAllowedError
+from gojeta.common.secrets_util import SecretBytes, scrub
+from gojeta.common.time import utcnow
+from gojeta.connectors import registry as default_registry_module
+from gojeta.connectors.base.contract import (
+    CancelToken,
+    ConnectorContext,
+    ConnectorError,
+    ConnectorRateLimited,
+    LimitExceeded,
+    LimitGuard,
+)
+from gojeta.connectors.registry import Registry
+
+logger = logging.getLogger("gojeta.execution.worker")
+
+RUNNER_VERSION = "0.1.0"
+DB_ENV_VARS = ("DATABASE_URL", "DATABASE_ADMIN_URL", "MIGRATION_DATABASE_URL")
+DB_REFUSAL = "worker must not have database access"
+UNVERIFIABLE = frozenset({"bad_signature", "unknown_key", "malformed", "unsupported_job_type"})
+WATCH_INTERVAL_S = 0.5
+MAX_DELIVERIES = 3
+MINUTE_KEY_TTL_S = 120
+
+
+class OutsideAuthorisedScope(LimitExceeded):
+    """The authorisation's window or validity does not allow a request now."""
+
+
+def _default_http() -> SafeHttpClient:
+    return SafeHttpClient.for_cloud(HttpPolicy(max_redirects=0))
+
+
+# ---------------------------------------------------------------- limits
+
+
+class AuthorisedLimitGuard(LimitGuard):
+    """Per-job budget plus the authorisation's scope and cumulative counters (G-ADR-018).
+
+    `charge_request` runs before every outbound request (connectors already call it):
+    validity and windows, the per-minute rate, the per-job cap, then the cumulative request
+    budget shared by every job of the authorisation (atomic Redis counters).
+    """
+
+    def __init__(
+        self,
+        limits: JobLimits,
+        *,
+        authorisation_id: str,
+        redis_client: Any,
+        clock: Callable[[], datetime] = utcnow,
+    ) -> None:
+        super().__init__(max(limits.max_requests, 1), limits.max_tokens)
+        self._limits = limits
+        self._job_max_requests = limits.max_requests
+        self._prefix = f"limits:ath:{authorisation_id}"
+        self._r = redis_client
+        self._clock = clock
+
+    def _check_scope(self) -> None:
+        now = self._clock()
+        if now >= self._limits.valid_until:
+            raise OutsideAuthorisedScope("outside authorised scope")
+        windows = self._limits.allowed_windows
+        if windows and not any(w.start <= now < w.end for w in windows):
+            raise OutsideAuthorisedScope("outside authorised scope")
+
+    def charge_request(self) -> None:
+        self._check_scope()
+        if self._job_max_requests < 1:
+            raise LimitExceeded("request limit exceeded")
+        now = self._clock()
+        minute = int(now.timestamp()) // 60
+        pipe = self._r.pipeline()
+        pipe.incr(f"{self._prefix}:minute:{minute}")
+        pipe.expire(f"{self._prefix}:minute:{minute}", MINUTE_KEY_TTL_S)
+        count = int(pipe.execute()[0])
+        if count > self._limits.rate_limit_per_minute:
+            raise ConnectorRateLimited("rate limited", float(60 - int(now.timestamp()) % 60))
+        super().charge_request()
+        total = int(self._r.incr(f"{self._prefix}:requests"))
+        if total > self._limits.max_requests_total:
+            raise LimitExceeded("authorisation request budget exhausted")
+
+    def charge_tokens(self, n: int) -> None:
+        super().charge_tokens(n)
+        if n <= 0 or self._limits.max_tokens_total is None:
+            return
+        total = int(self._r.incrby(f"{self._prefix}:tokens", n))
+        if total > self._limits.max_tokens_total:
+            raise LimitExceeded("authorisation token budget exhausted")
+
+
+def allowlist_guard(limits: JobLimits) -> Callable[[str], None]:
+    allowlist = list(limits.target_allowlist)
+
+    def guard(url: str) -> None:
+        if not covers_url(allowlist, url):
+            raise TargetNotAllowedError("outside authorised scope")
+
+    return guard
+
+
+# ---------------------------------------------------------------- helpers
+
+
+def _scrub_obj(obj: Any, secrets: list[bytes]) -> Any:
+    """Scrub every string leaf (and key) of a JSON-like value."""
+    if not secrets:
+        return obj
+    if isinstance(obj, str):
+        return scrub(obj, secrets)
+    if isinstance(obj, list):
+        return [_scrub_obj(v, secrets) for v in obj]
+    if isinstance(obj, dict):
+        return {scrub(str(k), secrets): _scrub_obj(v, secrets) for k, v in obj.items()}
+    return obj
+
+
+def _error_code(e: BaseException) -> str:
+    if isinstance(e, OutsideAuthorisedScope):
+        return "outside_authorised_scope"
+    if isinstance(e, ConnectorError):
+        return type(e).__name__
+    return "worker_error"
+
+
+@dataclass
+class _Outcome:
+    status: str
+    error_code: str | None
+    result: dict[str, Any]
+
+
+class _Stop(Exception):
+    """Internal: ends processing with a terminal outcome or a dead letter."""
+
+    def __init__(self, outcome: _Outcome | None, dead_reason: str | None = None) -> None:
+        super().__init__(dead_reason or (outcome.error_code if outcome else ""))
+        self.outcome = outcome
+        self.dead_reason = dead_reason
+
+
+def _failed(code: str) -> _Stop:
+    return _Stop(_Outcome("failed", code, {}))
+
+
+# ---------------------------------------------------------------- worker
+
+
+class Worker:
+    def __init__(
+        self,
+        queue: JobQueue,
+        nonces: NonceStore,
+        redis_client: Any,
+        *,
+        verify_keys: Mapping[str, Ed25519PublicKey],
+        worker_private_key: X25519PrivateKey,
+        consumer: str,
+        http_factory: Callable[[], SafeHttpClient] = _default_http,
+        registry: Registry | None = None,
+        clock: Callable[[], datetime] = utcnow,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        watch_interval_s: float = WATCH_INTERVAL_S,
+    ) -> None:
+        self._queue = queue
+        self._nonces = nonces
+        self._r = redis_client
+        self._verify_keys = dict(verify_keys)
+        self._worker_key = worker_private_key
+        self._consumer = consumer
+        self._http_factory = http_factory
+        self._registry = registry or default_registry_module.default_registry
+        self._clock = clock
+        self._sleep = sleep
+        self._watch_interval_s = watch_interval_s
+        self._stopping = False
+
+    def __repr__(self) -> str:
+        return f"Worker(consumer={self._consumer!r})"
+
+    def stop(self) -> None:
+        """Finish the current job, then return from `run_forever`."""
+        self._stopping = True
+
+    async def run_forever(self, block_ms: int = 1000) -> None:
+        while not self._stopping:
+            try:
+                await self.run_once(block_ms)
+            except redis.RedisError:
+                logger.warning("queue unavailable; retrying")
+                await asyncio.sleep(1)
+
+    async def run_once(self, block_ms: int = 1000) -> JobResult | None:
+        """Claim and process at most one job. Returns the posted result, if any."""
+        claimed = await asyncio.to_thread(self._queue.claim, self._consumer, block_ms)
+        if claimed is None:
+            return None
+        return await self._process(claimed)
+
+    # -------------------------------------------------------------- processing
+
+    async def _process(self, claimed: ClaimedJob) -> JobResult | None:
+        started = self._clock()
+        try:
+            envelope = verify_job(claimed.signed, verify_keys=self._verify_keys, now=started)
+        except JobRejected as r:
+            if r.reason in UNVERIFIABLE:
+                await asyncio.to_thread(self._queue.dead_letter, claimed, r.reason)
+                self._log(claimed.job_id or "-", "-", f"dead_lettered:{r.reason}")
+                return None
+            # Only "expired" is raised after the signature verified: the envelope is genuine.
+            envelope = JobEnvelope.model_validate_json(b64url_decode(claimed.signed.envelope_b64))
+            return await self._finish(claimed, envelope, started, _Outcome("failed", r.reason, {}))
+        trusted = ClaimedJob(
+            entry_id=claimed.entry_id,
+            stream=claimed.stream,
+            delivery_count=claimed.delivery_count,
+            signed=claimed.signed,
+            job_id=envelope.job_id,
+            job_type=envelope.job_type,
+            organisation_id=envelope.organisation_id,
+        )
+        credential: SecretBytes | None = None
+        slot_taken = False
+        try:
+            if claimed.delivery_count >= MAX_DELIVERIES:
+                await asyncio.to_thread(
+                    self._queue.dead_letter, trusted, "max_deliveries", untrusted=False
+                )
+                return await self._post(
+                    trusted, envelope, started, _Outcome("failed", "dead_lettered", {}), ack=False
+                )
+            await self._claim_nonce(trusted, envelope)
+            await self._check_switches(envelope)
+            credential = await self._open_grant(trusted, envelope)
+            slot_taken = await self._take_slot(envelope)
+            outcome = await self._run(envelope, credential)
+        except _Stop as stop:
+            if stop.dead_reason is not None:
+                await asyncio.to_thread(
+                    self._queue.dead_letter, trusted, stop.dead_reason, untrusted=False
+                )
+                self._log(envelope.job_id, envelope.job_type, f"dead_lettered:{stop.dead_reason}")
+                return None
+            assert stop.outcome is not None
+            outcome = stop.outcome
+        finally:
+            if slot_taken:
+                with contextlib.suppress(redis.RedisError):
+                    await asyncio.to_thread(self._r.decr, self._inflight_key(envelope))
+        secrets = [] if credential is None else [credential.reveal()]
+        outcome.result = _scrub_obj(outcome.result, secrets)
+        del credential
+        return await self._finish(trusted, envelope, started, outcome)
+
+    async def _finish(
+        self, claimed: ClaimedJob, envelope: JobEnvelope, started: datetime, outcome: _Outcome
+    ) -> JobResult:
+        return await self._post(claimed, envelope, started, outcome, ack=True)
+
+    async def _post(
+        self,
+        claimed: ClaimedJob,
+        envelope: JobEnvelope,
+        started: datetime,
+        outcome: _Outcome,
+        *,
+        ack: bool,
+    ) -> JobResult:
+        result = JobResult(
+            job_id=envelope.job_id,
+            status=outcome.status,  # type: ignore[arg-type]
+            error_code=outcome.error_code,
+            result=outcome.result,
+            runner_identity=self._consumer,
+            runner_version=RUNNER_VERSION,
+            started_at=started,
+            finished_at=max(self._clock(), started),
+        )
+        await asyncio.to_thread(
+            self._queue.post_result,
+            result,
+            organisation_id=envelope.organisation_id,
+            job_type=envelope.job_type,
+        )
+        if ack:
+            await asyncio.to_thread(self._queue.ack, claimed)
+        self._log(envelope.job_id, envelope.job_type, outcome.error_code or outcome.status)
+        return result
+
+    def _log(self, job_id: str, job_type: str, outcome: str) -> None:
+        logger.info(
+            "job processed", extra={"job_id": job_id, "job_type": job_type, "outcome": outcome}
+        )
+
+    def _ttl(self, envelope: JobEnvelope) -> int:
+        return max(int((envelope.expires_at - self._clock()).total_seconds()) + 1, 1)
+
+    async def _claim_nonce(self, claimed: ClaimedJob, envelope: JobEnvelope) -> None:
+        key = f"nonce:{envelope.nonce}"
+        marker = f"{claimed.stream}:{claimed.entry_id}"
+        ok = await asyncio.to_thread(self._nonces.claim_once, key, marker, self._ttl(envelope))
+        if ok:
+            return
+        seen = await asyncio.to_thread(self._nonces.get, key)
+        if seen == marker:
+            raise _failed("worker_lost")  # redelivery is terminal; the control plane re-issues
+        raise _Stop(None, dead_reason="replayed")
+
+    def _switch_keys(self, envelope: JobEnvelope) -> list[str]:
+        return [
+            "killswitch:global",
+            f"killswitch:connector:{envelope.payload['connector_id']}",
+            f"revoked:ath:{envelope.authorisation_id}",
+        ]
+
+    def _switch_reason(self, values: list[Any]) -> str | None:
+        glob, conn, ath = values
+        if ath is not None:
+            return "authorisation_revoked"
+        if conn is not None:
+            return "connector_revoked" if str(conn) == "revoked" else "killswitch"
+        if glob is not None:
+            return "killswitch"
+        return None
+
+    async def _read_switches(self, envelope: JobEnvelope) -> str | None:
+        values = await asyncio.to_thread(self._r.mget, self._switch_keys(envelope))
+        return self._switch_reason(list(values))
+
+    async def _check_switches(self, envelope: JobEnvelope) -> None:
+        reason = await self._read_switches(envelope)
+        if reason is not None:
+            raise _failed(reason)
+
+    async def _open_grant(self, claimed: ClaimedJob, envelope: JobEnvelope) -> SecretBytes | None:
+        grant = envelope.credential_grant
+        if grant is None:
+            return None
+        marker = f"{claimed.stream}:{claimed.entry_id}"
+        ok = await asyncio.to_thread(
+            self._nonces.claim_once, f"grant:{envelope.job_id}", marker, self._ttl(envelope)
+        )
+        if not ok:
+            raise _Stop(None, dead_reason="grant_reused")
+        try:
+            return open_credential(
+                grant, worker_private_key=self._worker_key, job_id=envelope.job_id
+            )
+        except JobRejected:
+            raise _failed("bad_grant") from None
+
+    def _inflight_key(self, envelope: JobEnvelope) -> str:
+        return f"limits:ath:{envelope.authorisation_id}:inflight"
+
+    async def _take_slot(self, envelope: JobEnvelope) -> bool:
+        key = self._inflight_key(envelope)
+
+        def take() -> int:
+            pipe = self._r.pipeline()
+            pipe.incr(key)
+            pipe.expire(key, envelope.limits.deadline_s + 60)
+            return int(pipe.execute()[0])
+
+        count = await asyncio.to_thread(take)
+        if count > envelope.limits.max_concurrency:
+            await asyncio.to_thread(self._r.decr, key)
+            raise _failed("limit_exceeded")
+        return True
+
+    async def _run(self, envelope: JobEnvelope, credential: SecretBytes | None) -> _Outcome:
+        if envelope.job_type == "test.execute":
+            return _Outcome("failed", "unsupported_job_type", {})
+        ref = envelope.connector
+        try:
+            cls = self._registry.get(ref.connector_type, ref.connector_version)
+        except KeyError:
+            return _Outcome("failed", "unsupported_connector_type", {})
+        try:
+            config = cls.config_model.model_validate(ref.config)
+        except ValidationError:
+            return _Outcome("failed", "invalid_config", {})
+        now = self._clock()
+        deadline = min(envelope.expires_at, now + timedelta(seconds=envelope.limits.deadline_s))
+        cancel = CancelToken()
+        ctx = ConnectorContext(
+            config=config,
+            credential=credential,
+            http=self._http_factory().with_url_guard(allowlist_guard(envelope.limits)),
+            limits=AuthorisedLimitGuard(
+                envelope.limits,
+                authorisation_id=envelope.authorisation_id,
+                redis_client=self._r,
+                clock=self._clock,
+            ),
+            deadline=deadline,
+            cancel=cancel,
+            sleep=self._sleep,
+        )
+        connector = cls()
+        cancel_reason: list[str] = []
+        watcher = asyncio.create_task(self._watch(envelope, cancel, cancel_reason))
+        remaining = max((deadline - now).total_seconds(), 0.001)
+        try:
+            async with asyncio.timeout(remaining):
+                if envelope.job_type == "connector.validate":
+                    validation = await connector.validate_connection(ctx)
+                    caps: list[str] = []
+                    if validation.ok:
+                        caps = sorted((await connector.discover_capabilities(ctx)).capabilities)
+                    body: dict[str, Any] = {
+                        "validation": validation.model_dump(mode="json"),
+                        "capabilities": caps,
+                    }
+                else:
+                    health = await connector.health_check(ctx)
+                    body = {"health": health.model_dump(mode="json")}
+            return _Outcome("completed", None, body)
+        except TimeoutError:
+            return _Outcome("failed", "deadline_exceeded", {})
+        except ConnectorError as e:
+            if cancel.is_cancelled:
+                return _Outcome("cancelled", cancel_reason[0] if cancel_reason else "Cancelled", {})
+            return _Outcome("failed", _error_code(e), {})
+        except Exception:  # noqa: BLE001 - a connector bug must not kill the worker
+            logger.warning(
+                "connector raised an unexpected error", extra={"job_id": envelope.job_id}
+            )
+            return _Outcome("failed", "worker_error", {})
+        finally:
+            watcher.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await watcher
+            with contextlib.suppress(Exception):
+                await connector.disconnect(ctx)
+
+    async def _watch(self, envelope: JobEnvelope, cancel: CancelToken, reason: list[str]) -> None:
+        while True:
+            await asyncio.sleep(self._watch_interval_s)
+            try:
+                found = await self._read_switches(envelope)
+            except redis.RedisError:
+                found = "killswitch"  # cannot confirm the job may continue: stop (fail safe)
+            if found is not None:
+                reason.append(found)
+                cancel.cancel()
+                return
+
+
+# ---------------------------------------------------------------- entry point
+
+
+def refuse_database_env(environ: Mapping[str, str]) -> None:
+    if any(environ.get(name) for name in DB_ENV_VARS):
+        raise SystemExit(DB_REFUSAL)
+
+
+def build_worker(
+    settings: WorkerSettings,
+    *,
+    http_factory: Callable[[], SafeHttpClient] = _default_http,
+    consumer: str | None = None,
+) -> Worker:
+    client: Any = redis.Redis.from_url(settings.redis_url, decode_responses=True)
+    return Worker(
+        RedisStreamsQueue(client),
+        NonceStore(client),
+        client,
+        verify_keys=parse_verify_keys(settings.job_verify_keys.get_secret_value()),
+        worker_private_key=load_x25519_private_key(
+            settings.worker_job_private_key.get_secret_value()
+        ),
+        consumer=consumer or f"worker-{socket.gethostname()}-{os.getpid()}",
+        http_factory=http_factory,
+    )
+
+
+def run(http_factory: Callable[[], SafeHttpClient] = _default_http) -> None:
+    """Build from the environment and run until SIGTERM/SIGINT (after the current job)."""
+    refuse_database_env(os.environ)
+    logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(levelname)s %(message)s")
+    worker = build_worker(WorkerSettings(), http_factory=http_factory)  # type: ignore[call-arg]
+
+    async def main() -> None:
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            loop.add_signal_handler(sig, worker.stop)
+        await worker.run_forever()
+
+    asyncio.run(main())
+
+
+def main() -> None:
+    run()
+
+
+if __name__ == "__main__":
+    main()
