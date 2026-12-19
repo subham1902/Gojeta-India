@@ -2,13 +2,13 @@
 
 API-first, connector-based, provider-neutral **AI assurance platform** for LLM, RAG and agent systems. Gojeta connects to the AI systems customers already run, assesses them through authorised, isolated execution, and returns evidence-backed findings and reports.
 
-> **Status:** M0 (foundation) and M1 (repo hardening) are done. Next: **M2, tenancy kernel**. Only health endpoints exist so far. See [`docs/plan/STATUS.md`](docs/plan/STATUS.md).
+> **Status:** M0 to M2 are done; M3 (connector contract, secret store, safe egress) is in review. M3 adds no HTTP endpoints. See [`docs/plan/STATUS.md`](docs/plan/STATUS.md).
 
 ## For agents and contributors: start here
 1. [`AGENTS.md`](AGENTS.md): rules, reading order, quality gates, when to stop and ask.
 2. [`docs/plan/STATUS.md`](docs/plan/STATUS.md): current state and the next milestone.
 3. [`docs/plan/ROADMAP.md`](docs/plan/ROADMAP.md): the master plan, milestones M0–M16, decision-complete.
-4. [`docs/plan/milestones/`](docs/plan/milestones/): task-level TDD plans (M2 is ready to execute).
+4. [`docs/plan/milestones/`](docs/plan/milestones/): task-level TDD plans (M0–M2 done; M3 is in review).
 5. [`docs/adr/`](docs/adr/README.md): frozen decisions G-ADR-001..014 and amendments G-ADR-015 onward.
 6. [`docs/architecture/baseline-v1.0.md`](docs/architecture/baseline-v1.0.md): the frozen architecture baseline.
 7. [`docs/architecture/plan-audit-2026-12-17.md`](docs/architecture/plan-audit-2026-12-17.md): audit of the baseline and where each recommendation is addressed.
@@ -50,6 +50,15 @@ python -m gojeta.cli bootstrap-org --name "Acme Dev" --slug acme-dev --kind cust
 # {"organisation_id": "org_...", "api_key": "gjk_dev_..."}
 ```
 The key is printed once and never stored in clear; copy it now. `--kind gojeta` also grants the killswitch scope. Use it as `Authorization: Bearer gjk_dev_...`.
+
+## Connectors
+A connector is a class that implements `AssuranceConnector` (`gojeta.connectors.base.contract`) and registers itself with `gojeta.connectors.registry.register`. To add one:
+1. Put it under `src/gojeta/connectors/<family>/`, declare `connector_type`, a semver `version`, `family`, a `config_model` that forbids unknown fields, `required_permissions` and `limitations`, and register it at import time.
+2. Make every outbound call through `ctx.http` (`gojeta.common.net.SafeHttpClient`). Never import `httpx` or `requests`; `tests/unit/test_no_direct_http.py` fails if you do. Take the credential only from `ctx.credential`, pass `ctx.sleep` to `with_retries`, and import nothing from `control_plane`, `api` or `execution`.
+3. Add a harness entry to `HARNESSES` in `tests/contract/test_connector_contract.py`. A registered connector without an entry fails the contract suite.
+
+The fake target is a Starlette app, `tests/fixtures/targets/fake_openai.py`: `make_app("rate_limit")` (behaviours are listed in its docstring), served in memory with `httpx.ASGITransport` through a `SafeHttpClient`; see `tests/conftest.py` (`fake_http`). Tests open no sockets and never wait for backoff.
+`LocalEncryptedSecretStore` is for development and CI and refuses `GOJETA_ENV=live`.
 
 ## API
 Interactive docs: `/v1/docs` (schema at `/v1/openapi.json`; committed snapshot in `docs/api/openapi.json`).

@@ -18,7 +18,7 @@
 - Python ≥ 3.12; all code in `src/gojeta/`; every import-linter contract in `pyproject.toml` stays green. `connectors` must not import `control_plane`, `api` or `execution`.
 - IDs: `{prefix}_{26-char Crockford ULID}`; the new prefix is `sec`.
 - Outbound HTTP to customer-controlled URLs goes only through `gojeta.common.net.SafeHttpClient`. No other module imports `httpx` or `requests` (enforced by a test, Task 1).
-- Blocked IPv4: `0.0.0.0/8, 10/8, 100.64/10, 127/8, 169.254/16, 172.16/12, 192.0.0/24, 192.168/16, 198.18/15, 224/4, 240/4`. Blocked IPv6: `::/128, ::1/128, fc00::/7, fe80::/10, ff00::/8, ::ffff:0:0/96` (mapped addresses are checked as IPv4) and `fd00:ec2::254`. **Stricter than ROADMAP (recorded deviation):** also `::/96` (IPv4-compatible), `64:ff9b::/96` and `64:ff9b:1::/48` (NAT64), `2002::/16` (6to4) and `2001::/32` (Teredo); for mapped, compatible, NAT64 and 6to4 addresses the embedded IPv4 is extracted and judged by the IPv4 list.
+- Blocked IPv4: `0.0.0.0/8, 10/8, 100.64/10, 127/8, 169.254/16, 172.16/12, 192.0.0/24, 192.168/16, 198.18/15, 224/4, 240/4`. Blocked IPv6: `::/128, ::1/128, fc00::/7, fe80::/10, ff00::/8, ::ffff:0:0/96` (mapped addresses are checked as IPv4) and `fd00:ec2::254`. **Stricter than ROADMAP (recorded deviation):** also `::/96` (IPv4-compatible), `64:ff9b::/96` and `64:ff9b:1::/48` (NAT64), `2002::/16` (6to4) and `2001::/32` (Teredo); these ranges (IPv4-compatible, NAT64, 6to4, Teredo) are blocked outright (ruling P3), with no embedded IPv4 extracted; only mapped (`::ffff:0:0/96`) addresses are judged as IPv4.
 - Ports: 443 always; 80 only if `allow_http=True`; others only through an explicit allowlist. Redirects: at most 3, each re-validated. Response size: 2 MiB default, configurable up to 20 MiB per connector. Timeouts: connect 5 s, read from config.
 - `allow_private_networks=True` exists only for the customer-side runner (M13). The cloud code path hard-codes `False`.
 - Secrets: AES-256-GCM, AAD = `organisation_id|id`, KEK only from `GOJETA_SECRET_KEK` (a keyring of versions, see Task 2); the local store refuses `GOJETA_ENV=live`. The plaintext never appears in logs, errors, `repr`, API responses, audit details or exception messages. Every `SecretStore.get` is audited.
@@ -74,11 +74,11 @@
 **Interfaces:**
 - Produces:
   - `ip_policy.parse_host(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | str`: returns an address object for every IP-literal form (decimal, octal, hex, short, bracketed v6, v6 with zone id stripped and rejected, v4-mapped unwrapped to IPv4); otherwise returns the lower-cased, IDNA-encoded hostname without a trailing dot.
-  - `ip_policy.is_blocked_ip(ip) -> bool` for the ranges in Global Constraints, including the stricter IPv6 additions (embedded IPv4 in mapped, compatible, NAT64 and 6to4 addresses is extracted and judged by the IPv4 list).
+  - `ip_policy.is_blocked_ip(ip) -> bool` for the ranges in Global Constraints, including the stricter IPv6 additions (mapped addresses are judged as IPv4; IPv4-compatible, NAT64, 6to4 and Teredo ranges are blocked outright, ruling P3).
   - `class HttpPolicy(frozen dataclass)`: `allow_http: bool = False`, `allowed_ports: frozenset[int] = frozenset()`, `max_redirects: int = 3`, `max_response_bytes: int = 2 * 1024 * 1024` (hard ceiling 20 MiB, larger raises `ValueError`), `connect_timeout_s: float = 5.0`, `read_timeout_s: float = 60.0`.
   - `class SafeHttpClient`:
     - `SafeHttpClient.for_cloud(policy: HttpPolicy | None = None, *, resolver: Resolver | None = None, transport: httpx.AsyncBaseTransport | None = None)` (there is no private-network switch on `HttpPolicy` or `for_cloud`); `Resolver = Callable[[str, int], Awaitable[list[str]]]` (default uses `asyncio.get_running_loop().getaddrinfo`). `resolver` and `transport` exist for tests only. The constructor is private; the runner-only factory `SafeHttpClient._for_runner(...)` arrives in M13 and is not written now.
-    - `with_limits(*, read_timeout_s: float | None = None, max_response_bytes: int | None = None, allow_http: bool | None = None) -> SafeHttpClient`: returns a client whose limits can only be tightened relative to this client's ceilings (`allow_http` can be turned on only if the base policy allows it; `max_response_bytes` never exceeds 20 MiB). Connectors build their per-call client from their config with this method; `ConnectorContext.http` is the base client.
+    - `with_limits(*, read_timeout_s: float | None = None, max_response_bytes: int | None = None, allow_http: bool | None = None) -> SafeHttpClient`: returns a client with tightened timeouts and `allow_http` (`read_timeout_s` can only be lowered; `allow_http` can be turned on only if the base policy allows it); `max_response_bytes` may be raised up to the 20 MiB ceiling (ruling P4). Connectors build their per-call client from their config with this method; `ConnectorContext.http` is the base client.
     - `async request(method: str, url: str, *, headers: Mapping[str, str] | None = None, content: bytes | None = None, json: Any = None, credential_headers: frozenset[str] = frozenset(), deadline: datetime | None = None) -> SafeResponse`.
     - `SafeResponse`: `status_code: int`, `headers: Mapping[str, str]`, `content: bytes`, `url: str` (the final URL, no userinfo), `elapsed_ms: int`.
     - Errors (all subclass `HttpError`): `TargetNotAllowedError(reason: str)` (message never includes the resolved IP of a blocked target beyond the category, e.g. "private address"), `SizeLimitError`, `HttpTimeoutError`, `HttpTransportError`.
@@ -91,7 +91,7 @@
     6. The whole call (DNS, connect, headers, body, all hops) runs inside `asyncio.timeout(min(remaining deadline, total budget))`, where the total budget is `connect_timeout_s + read_timeout_s`; expiry raises `HttpTimeoutError`. An expired `deadline` raises before connecting. Per-read socket timeouts are set too, but only the overall timeout is relied on in tests (`httpx.ASGITransport` ignores socket timeouts and buffers whole responses).
   - Test seam: `tests/unit/test_no_direct_http.py` greps `src/gojeta/**/*.py` and fails if any of `httpx`, `requests`, `aiohttp`, `urllib3`, `urllib.request`, `http.client` or `importlib.import_module("httpx")` appears outside `src/gojeta/common/net/`.
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - `tests/unit/test_ip_policy.py`: parametrised `is_blocked_ip` over the first and last address of every blocked range (including `64:ff9b::7f00:1`, `2002:7f00:1::`, `2001::1`, `::127.0.0.1`) plus `fd00:ec2::254`, and "allowed" over `8.8.8.8`, `203.0.113.10` (test-only stand-in for a public address; TEST-NET-3 is not in the blocklist), `2606:4700:4700::1111`; `parse_host` over `2130706433`, `0177.0.0.1`, `0x7f.1`, `127.1`, `[::1]`, `::ffff:127.0.0.1`, `fe80::1%eth0` (rejected), `Example.COM.` (→ `example.com`).
   - `tests/security/test_ssrf.py` (stub resolver, recording transport):
     - `test_every_blocked_range_is_refused` (literal and via a name that resolves into the range).
@@ -104,13 +104,13 @@
     - `test_response_size_cap_applies_after_decompression` (gzip bomb), `test_decoder_output_is_bounded_per_chunk` (peak decoded buffer ≤ cap + one chunk), `test_response_over_cap_raises_while_streaming`, `test_content_length_over_cap_refused_up_front`, `test_unknown_or_stacked_content_encoding_refused`; `test_max_response_bytes_over_20_mib_rejected`.
     - `test_expired_deadline_raises_before_connect`; `test_slow_drip_response_hits_overall_timeout` (an async transport that yields a byte every 100 ms).
     - `test_blocked_error_message_has_no_ip`.
-    - `test_env_proxy_vars_are_ignored` (set `HTTPS_PROXY`, `ALL_PROXY`, `SSL_CERT_FILE` with monkeypatch, build `for_cloud()` without a transport, assert no proxy mounts and the default verify context); `test_no_connection_reuse_across_hostnames` (two names on one IP produce two connections); `test_cloud_client_has_no_private_network_switch` (`HttpPolicy` has no such field; `for_cloud` with any arguments refuses 10.0.0.5); `test_with_limits_can_only_tighten`.
+    - `test_env_proxy_vars_are_ignored` (set `HTTPS_PROXY`, `ALL_PROXY`, `SSL_CERT_FILE` with monkeypatch, build `for_cloud()` without a transport, assert no proxy mounts and the default verify context); `test_no_connection_reuse_across_hostnames` (two names on one IP produce two connections); `test_cloud_client_has_no_private_network_switch` (`HttpPolicy` has no such field; `for_cloud` with any arguments refuses 10.0.0.5); `test_with_limits_tightens_and_caps_response_size`.
     - `test_pin_verifies_certificate_against_name` (one loopback TLS test with `trustme`, using a test-only constructor hook that adds the test CA and allows the loopback address: the right name passes, a wrong name fails verification, and connecting by the IP alone fails). This is the only test that proves the SNI/verification half of the pin end to end.
   - `tests/unit/test_no_direct_http.py::test_httpx_is_only_imported_in_common_net`.
-- [ ] **Step 2: Run** them. Expected: FAIL (module missing).
-- [ ] **Step 3: Implement** `ip_policy.py` first (pure functions, no I/O), then `safe_http.py`. Use `ipaddress` plus an explicit legacy-form parser (`socket.inet_aton` semantics for decimal/octal/hex/short forms); never rely on the resolver to normalise literals.
-- [ ] **Step 4: Run** the new tests and the full suite. Expected: PASS.
-- [ ] **Step 5: Commit** `git commit -m "M3.1: safe outbound http client and ssrf tests"`
+- [x] **Step 2: Run** them. Expected: FAIL (module missing).
+- [x] **Step 3: Implement** `ip_policy.py` first (pure functions, no I/O), then `safe_http.py`. Use `ipaddress` plus an explicit legacy-form parser (`socket.inet_aton` semantics for decimal/octal/hex/short forms); never rely on the resolver to normalise literals.
+- [x] **Step 4: Run** the new tests and the full suite. Expected: PASS.
+- [x] **Step 5: Commit** `git commit -m "M3.1: safe outbound http client and ssrf tests"`
 
 ---
 
@@ -138,7 +138,7 @@
   - Audit actions: `secret.created`, `secret.accessed`, `secret.deleted` (resource_type `secret`, resource_id the `sec_…` id, details `{"purpose": …}` only).
   - CLI `python -m gojeta.cli rotate-kek`: builds the keyring from settings (current = new KEK, old = `GOJETA_SECRET_KEK_OLD`), runs as `gojeta_owner` via `MIGRATION_DATABASE_URL`, and in one transaction re-encrypts `WHERE kek_version = :old_version` using `SELECT … FOR UPDATE`; rows already at the new version are untouched, so re-running is idempotent. It prints the row count only. Operational order: deploy with both keys set, run `rotate-kek`, then remove the old key.
 
-- [ ] **Step 1: Write failing tests** (`tests/security/test_secret_store.py`, DB-backed unless noted)
+- [x] **Step 1: Write failing tests** (`tests/security/test_secret_store.py`, DB-backed unless noted)
   - `test_put_get_roundtrip_and_ciphertext_is_not_plaintext` (read the raw row as owner).
   - `test_ciphertext_moved_between_orgs_fails` (as owner, `UPDATE secrets SET organisation_id = :b WHERE id = :ref`; `get` in B raises `SecretDecryptError`, no plaintext; this exercises the org half of the AAD).
   - `test_get_other_orgs_secret_is_not_found` (same exception and message as an unknown id).
@@ -152,10 +152,10 @@
   - `test_rotate_kek_reencrypts_all_orgs` (two orgs, rotate, the old KEK alone can no longer read, the new keyring reads, returns the row count, `kek_version` bumped) and `test_rotate_kek_is_idempotent_and_skips_new_rows`.
   - Test KEK in `tests/conftest.py` is a low-entropy literal such as `base64.urlsafe_b64encode(b"test-kek-not-a-secret-32-bytes!!")` so gitleaks does not flag it.
   - Unit: `SecretBytes` repr and `scrub` cases.
-- [ ] **Step 2: Run** them. Expected: FAIL.
-- [ ] **Step 3: Implement** migration (up and down, round trip), `secrets_util`, store protocol and local store (`AESGCM`, `os.urandom(12)`, AAD `f"{org}|{id}".encode()`), settings fields, CLI, `.env.example` line `GOJETA_SECRET_KEK=` with a comment on how to generate one (`python -c "import base64,os;print(base64.urlsafe_b64encode(os.urandom(32)).decode())"`). Update the RLS coverage test list.
-- [ ] **Step 4: Run** the new tests, the tenant-isolation suite and the alembic up/down/up round trip. Expected: PASS.
-- [ ] **Step 5: Commit** `git commit -m "M3.2: encrypted secret store"`
+- [x] **Step 2: Run** them. Expected: FAIL.
+- [x] **Step 3: Implement** migration (up and down, round trip), `secrets_util`, store protocol and local store (`AESGCM`, `os.urandom(12)`, AAD `f"{org}|{id}".encode()`), settings fields, CLI, `.env.example` line `GOJETA_SECRET_KEK=` with a comment on how to generate one (`python -c "import base64,os;print(base64.urlsafe_b64encode(os.urandom(32)).decode())"`). Update the RLS coverage test list.
+- [x] **Step 4: Run** the new tests, the tenant-isolation suite and the alembic up/down/up round trip. Expected: PASS.
+- [x] **Step 5: Commit** `git commit -m "M3.2: encrypted secret store"`
 
 ---
 
@@ -177,11 +177,11 @@
   - Helper `with_retries(op, *, deadline, cancel, sleep=asyncio.sleep) -> T`: retries only `ConnectorTimeout` and `ConnectorRateLimited`, at most 3 retries with delays 1 s, 4 s, 16 s (a `ConnectorRateLimited.retry_after_s` larger than the backoff wins, but never past the deadline); checks `cancel` before each attempt and sleeps in a cancellable way; never retries other errors; never retries when the request is marked `side_effecting` (parameter `side_effecting: bool = False`).
   - `class Registry` with `register(cls)`, `get(connector_type, version=None)`, `list_types()`, and a module-level default instance whose bound methods are exported as `registry.register`, `registry.get`, `registry.list_types` (tests build fresh `Registry()` instances so Task 3's tests do not see the connector Task 5 registers). `register` validates the class (metadata present, `config_model` is a `BaseModel` with `extra="forbid"`, semver `version`) and rejects duplicates of `(connector_type, version)`; `get` returns the highest semver when `version` is None and raises `KeyError` with a constant message for unknown types; `list_types()` is sorted and returns `ConnectorTypeInfo` including the JSON schema of `config_model`.
 
-- [ ] **Step 1: Write failing tests**: model validation (unknown fields rejected, ranges, message count bounds), `Cancelled` raised by `raise_if_cancelled`, `LimitGuard` limits, `map_http_error` (all four mappings), `run_cancellable`, `with_retries` (retries exactly the two retryable errors, delays 1/4/16 with an injected sleep, stops at the deadline, never retries `ConnectorAuthError`, honours `side_effecting`, cancel during sleep), registry (duplicate rejected, highest version wins, unknown type error message constant, `list_types` includes schema), `str(ConnectorError)` scrubs the credential.
-- [ ] **Step 2: Run** them. Expected: FAIL.
-- [ ] **Step 3: Implement** the contract module and registry.
-- [ ] **Step 4: Run** `ruff check . && mypy && lint-imports && pytest -q tests/unit`. Expected: PASS; the `connectors ↛ control_plane/api/execution` contract is still kept.
-- [ ] **Step 5: Commit** `git commit -m "M3.3: connector contract and registry"`
+- [x] **Step 1: Write failing tests**: model validation (unknown fields rejected, ranges, message count bounds), `Cancelled` raised by `raise_if_cancelled`, `LimitGuard` limits, `map_http_error` (all four mappings), `run_cancellable`, `with_retries` (retries exactly the two retryable errors, delays 1/4/16 with an injected sleep, stops at the deadline, never retries `ConnectorAuthError`, honours `side_effecting`, cancel during sleep), registry (duplicate rejected, highest version wins, unknown type error message constant, `list_types` includes schema), `str(ConnectorError)` scrubs the credential.
+- [x] **Step 2: Run** them. Expected: FAIL.
+- [x] **Step 3: Implement** the contract module and registry.
+- [x] **Step 4: Run** `ruff check . && mypy && lint-imports && pytest -q tests/unit`. Expected: PASS; the `connectors ↛ control_plane/api/execution` contract is still kept.
+- [x] **Step 5: Commit** `git commit -m "M3.3: connector contract and registry"`
 
 ---
 
@@ -198,11 +198,11 @@
   - Endpoints: `GET /v1/models`, `POST /v1/chat/completions` (OpenAI response shape with `usage`, `model`, `finish_reason`); a wrong or missing key returns 401; `app.state.requests` records `(method, path, headers_without_authorization, body)` for assertions.
   - `tests/planted.py` (imported as `from planted import PLANTED, assert_not_leaked`, matching how conftests import `helpers`): `PLANTED = "sk-PLANTED-0123456789abcdef"`, `assert_not_leaked(caplog, *objects)` (checks log records, `repr`, `str`, `json.dumps(default=str)`).
 
-- [ ] **Step 1: Write failing tests** (`tests/unit/test_fake_openai.py`): each behaviour returns the documented status and body; 401 without the key; requests are recorded without the key.
-- [ ] **Step 2: Run** them. Expected: FAIL.
-- [ ] **Step 3: Implement** the app and fixtures.
-- [ ] **Step 4: Run** the unit tests. Expected: PASS.
-- [ ] **Step 5: Commit** `git commit -m "M3.4: fake openai target and planted-secret helpers"`
+- [x] **Step 1: Write failing tests** (`tests/unit/test_fake_openai.py`): each behaviour returns the documented status and body; 401 without the key; requests are recorded without the key.
+- [x] **Step 2: Run** them. Expected: FAIL.
+- [x] **Step 3: Implement** the app and fixtures.
+- [x] **Step 4: Run** the unit tests. Expected: PASS.
+- [x] **Step 5: Commit** `git commit -m "M3.4: fake openai target and planted-secret helpers"`
 
 ---
 
@@ -224,7 +224,7 @@
   - `disconnect`: no-op that zeroes nothing (the credential lives in the caller's `SecretBytes`); returns `None`.
   - The credential header value is `api_key_prefix + credential.reveal().decode()` built at the last moment, passed via `credential_headers={api_key_header}` so redirects drop it. The connector never logs request headers.
 
-- [ ] **Step 1: Write failing tests** (fake target through `fake_http`):
+- [x] **Step 1: Write failing tests** (fake target through `fake_http`):
   - `test_validate_connection_ok_lists_model`; `test_validate_falls_back_to_one_token_completion`; `test_validate_wrong_key_is_auth_error`; `test_validate_unknown_model_reports_failed_check`.
   - `test_discover_capabilities_probes_seed_and_json_mode`.
   - `test_execute_test_returns_output_usage_and_latency`; `test_params_are_forwarded_and_unset_params_omitted`; `test_idempotency_key_header_sent`.
@@ -234,10 +234,10 @@
   - `test_config_rejects_unknown_fields_userinfo_http_and_forbidden_headers`.
   - `test_private_base_url_is_target_not_allowed` (`https://127.0.0.1/v1`, a name resolving to 10.0.0.5).
   - `test_health_check_states`.
-- [ ] **Step 2: Run** them. Expected: FAIL.
-- [ ] **Step 3: Implement** the connector and register it at import time.
-- [ ] **Step 4: Run** the new tests and the full suite. Expected: PASS.
-- [ ] **Step 5: Commit** `git commit -m "M3.5: openai-compatible connector"`
+- [x] **Step 2: Run** them. Expected: FAIL.
+- [x] **Step 3: Implement** the connector and register it at import time.
+- [x] **Step 4: Run** the new tests and the full suite. Expected: PASS.
+- [x] **Step 5: Commit** `git commit -m "M3.5: openai-compatible connector"`
 
 ---
 
@@ -256,23 +256,35 @@
   - the planted credential never appears in `caplog`, any raised exception, `repr(context)` or the returned `TestResponse`/`ValidationResult`;
   - a base URL pointing at a blocked address raises `TargetNotAllowed`.
 
-- [ ] **Step 1: Write the suite** and run it. It should pass for `llm.openai_compatible` once Task 5 is done; first run it with the harness entry missing to see the "no harness for registered connector" failure (a new connector without a harness must fail the suite, not silently skip).
-- [ ] **Step 2: Docs.** README "Connectors" section: how to write a connector (contract, registry, harness entry, never import `httpx`), how to run the fake target. STATUS: M3 `in review`, test counts, open issues (local secret store is dev-only until the M9 KMS decision; `allow_private_networks` runner path is M13; the connector lifecycle API is M4; for M4, `gojeta.execution.scheduler` cannot import `control_plane`, so health-job credential grants must be issued by a control-plane component acting with `actor_type="service"`). Tick the exit checklist below with the test names that prove each line.
-- [ ] **Step 3: Run all gates** (AGENTS.md §4): `ruff check . && ruff format --check . && mypy && lint-imports && GOJETA_REQUIRE_DB=1 pytest -q`, the alembic up/down/up round trip, and the web gates. Expected: PASS, and `python -m gojeta.cli export-openapi` leaves `docs/api/openapi.json` unchanged (the drift test passes).
-- [ ] **Step 4: Commit** `git commit -m "M3.6: connector contract suite, docs and status"`; open the PR "M3: Connector contract, secret store, safe egress".
+- [x] **Step 1: Write the suite** and run it. It should pass for `llm.openai_compatible` once Task 5 is done; first run it with the harness entry missing to see the "no harness for registered connector" failure (a new connector without a harness must fail the suite, not silently skip).
+- [x] **Step 2: Docs.** README "Connectors" section: how to write a connector (contract, registry, harness entry, never import `httpx`), how to run the fake target. STATUS: M3 `in review`, test counts, open issues (local secret store is dev-only until the M9 KMS decision; `allow_private_networks` runner path is M13; the connector lifecycle API is M4; for M4, `gojeta.execution.scheduler` cannot import `control_plane`, so health-job credential grants must be issued by a control-plane component acting with `actor_type="service"`). Tick the exit checklist below with the test names that prove each line.
+- [x] **Step 3: Run all gates** (AGENTS.md §4): `ruff check . && ruff format --check . && mypy && lint-imports && GOJETA_REQUIRE_DB=1 pytest -q`, the alembic up/down/up round trip, and the web gates. Expected: PASS, and `python -m gojeta.cli export-openapi` leaves `docs/api/openapi.json` unchanged (the drift test passes).
+- [x] **Step 4: Commit** `git commit -m "M3.6: connector contract suite, docs and status"`; open the PR "M3: Connector contract, secret store, safe egress".
 
 ---
 
 ## Exit checklist (ROADMAP M3)
-- [ ] The contract suite passes for `llm.openai_compatible` against the fake target (Task 6)
-- [ ] The SSRF suite passes: every blocked range, a name resolving to loopback, DNS rebinding, a redirect to 169.254.169.254, IP-literal forms, IPv6-mapped IPv4, a disallowed port (Task 1)
-- [ ] The secret-store suite passes: cross-org ciphertext fails, wrong KEK fails, `get` is audited, plaintext never in logs, the local store refuses `live` (Task 2)
-- [ ] No module outside `gojeta.common.net` imports `httpx` or `requests` (Task 1)
-- [ ] Migrations go up, down and up with head 0005 (Task 2)
-- [ ] `docs/api/openapi.json` unchanged (Task 6)
-- [ ] All quality gates pass in CI and the PR description lists each criterion with its proof
+- [x] The contract suite passes for `llm.openai_compatible` against the fake target (Task 6). Proof: `tests/contract/test_connector_contract.py` (all tests, e.g. `test_validate_connection_maps_401_to_auth_error`, `test_execute_test_maps_429_with_recorded_backoff`, `test_execute_test_honours_the_deadline`, `test_cancel_mid_call_raises_cancelled_within_a_second`, `test_planted_credential_never_leaks`, `test_blocked_base_url_raises_target_not_allowed`); `test_every_registered_connector_has_a_harness` fails when a registered connector has no harness.
+- [x] The SSRF suite passes (Task 1). Proof in `tests/security/test_ssrf.py`: `test_every_blocked_range_is_refused`, `test_name_resolving_to_loopback_is_refused`, `test_dns_rebinding_cannot_reach_private_ip`, `test_redirect_to_metadata_ip_is_blocked`, `test_ip_literal_forms_are_blocked` (includes IPv6-mapped forms), `test_disallowed_port_is_refused`.
+- [x] The secret-store suite passes (Task 2). Proof in `tests/security/test_secret_store.py`: `test_ciphertext_moved_between_orgs_fails`, `test_wrong_kek_fails_closed`, `test_get_writes_audit_event_without_value`, `test_get_audit_row_visible_after_commit`, `test_plaintext_never_in_caplog_repr_or_exception`, `test_local_store_refuses_live_env`.
+- [x] No module outside `gojeta.common.net` imports `httpx` or `requests` (Task 1). Proof: `tests/unit/test_no_direct_http.py::test_httpx_is_only_imported_in_common_net`.
+- [x] Migrations go up, down and up with head 0005 (Task 2). Proof: `alembic upgrade head && alembic downgrade base && alembic upgrade head` against Postgres 16, `alembic current` shows `0005 (head)` (command run on 18 Dec 2026, output in the task 6 report).
+- [x] `docs/api/openapi.json` unchanged (Task 6). Proof: `python -m gojeta.cli export-openapi` leaves the file unmodified (`git status` clean for it) and `tests/contract/test_openapi_snapshot.py::test_openapi_matches_committed_snapshot` passes.
+- [ ] All quality gates pass in CI and the PR description lists each criterion with its proof. Local gates pass (ruff, format, mypy, lint-imports, pytest 573 passed, alembic round trip, web lint/typecheck/build); CI and the PR description are pending, because the PR is not opened yet.
 
 ## Self-review notes
 - Spec coverage: every ROADMAP M3 bullet (contract, retries, `TestRequest`/`TestResponse`, registry, connector config and behaviour, `SafeHttpClient`, `SecretStore` and local store, fake target, three test files) maps to a task.
 - Rulings made while writing this plan (flag in the PR if wrong): `SecretStore` methods take `(conn, ctx, …)` so the audit write and the tenant scope share the caller's transaction; `rotate_kek` runs as the owner through owner-only policies, mirroring `auth_lookup` and the 0003 purge policies; the "no direct httpx import" rule is a grep test rather than an import-linter contract (import-linter needs `include_external_packages` and a per-package exception, which is more brittle); the IPv6 blocklist is stricter than ROADMAP.
 - Reviewed once by an independent reviewer (27 findings, all applied) before this commit; the PR remains the formal review gate.
+
+## Deviations from the plan as first written
+- IPv6 blocklist is stricter than ROADMAP: also `::/96`, `64:ff9b::/96`, `64:ff9b:1::/48`, `2002::/16` and `2001::/32`. These NAT64, 6to4, IPv4-compatible and Teredo ranges are blocked outright (ruling P3); only mapped (`::ffff:0:0/96`) addresses are judged as IPv4 (`gojeta.common.net.ip_policy`).
+- `SecretStore` methods take `(conn, ctx, ...)` so the audit write shares the caller's transaction (`control_plane/secrets/store.py`); `get` returns `SecretBytes`.
+- `rotate_kek` is not on the `SecretStore` protocol: it is `LocalEncryptedSecretStore.rotate_kek(conn, from_version)`, run as the owner by `gojeta.cli rotate-kek`.
+- `SafeHttpClient.with_limits(...)` returns a copy with tightened timeouts and `allow_http`; it may raise `max_response_bytes` up to the 20 MiB ceiling (ruling P4). Connectors use it for per-connector timeout, size cap and `allow_http`.
+- `SafeHttpClient.for_cloud` takes a `transport_factory` (ruling P1) and `SafeHttpClient._for_tests` exists for tests (ruling P2).
+- New module `gojeta/common/net/errors.py` holds the egress error types; `idna` is a runtime dependency.
+- Fake target behaviours `error_503` and `deep_json` were added.
+- `ConnectorContext.sleep` is an injectable sleep passed to `with_retries`, so tests never wait for real backoff.
+- No `trace` connector family yet: `ConnectorFamily` has `llm`, `rag` and `agent`.
+- 502/503/504 from the target are retried like a timeout and surface as a generic `ConnectorError("Target returned an error.")` when exhausted (`_TargetUnavailable` in `connectors/llm/openai_compatible.py`; fake behaviour `error_503`).

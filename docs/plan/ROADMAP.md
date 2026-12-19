@@ -126,7 +126,7 @@ New code comes with tests written first (TDD). Update docs and ADRs in the same 
 | M0 | Foundation | none | none | ✅ done |
 | M1 | Repo hardening and enforced boundaries | M0 | none | ✅ done |
 | M2 | Tenancy kernel: orgs, projects, API keys, audit, RLS, envelope, idempotency | M1 | none | v0.1 |
-| M3 | Connector contract, secret store, safe egress, OpenAI-compatible LLM connector | M2 | Secret storage | v0.1 |
+| M3 | Connector contract, secret store, safe egress, OpenAI-compatible LLM connector | M2 | Secret storage | v0.1 (implemented, in review) |
 | M4 | Execution-plane skeleton (job protocol, queue, worker), authorisations, connector lifecycle API | M3 | Queue | v0.1 |
 | M5 | Unified AI system registry | M4 | none | v0.1 |
 | M6 | Assessments and execution: test library, `llm-baseline` profile, trials, detectors, limits, emergency stop | M5 | G-ADR-022 decided | v0.1 |
