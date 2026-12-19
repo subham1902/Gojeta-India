@@ -24,10 +24,12 @@ from pydantic import (
 from gojeta.common.jobs.scope import AllowlistEntry
 
 __all__ = [
+    "MAX_RESULT_BYTES",
     "AllowedWindow",
     "AllowlistEntry",
     "ConnectorRef",
     "CredentialGrant",
+    "HealthResult",
     "JobEnvelope",
     "JobLimits",
     "JobRejected",
@@ -36,10 +38,12 @@ __all__ = [
     "PresignedUpload",
     "RejectReason",
     "SignedJob",
+    "ValidateResult",
     "b64url_decode",
     "b64url_encode",
     "canonical_json",
     "new_nonce",
+    "parse_result_body",
 ]
 
 JobType = Literal["connector.validate", "connector.health", "test.execute"]
@@ -195,6 +199,55 @@ class JobResult(_Model):
     runner_version: str
     started_at: UtcDatetime
     finished_at: UtcDatetime
+
+
+# -- result bodies (validated by the control plane; never imported from execution) -------------
+MAX_RESULT_BYTES = 16 * 1024
+_Short = Annotated[str, StringConstraints(max_length=128)]
+_Text = Annotated[str, StringConstraints(max_length=512)]
+
+
+class ResultCheck(_Model):
+    name: _Short
+    ok: bool
+    detail: _Text | None = None
+
+
+class ValidationBody(_Model):
+    ok: bool
+    checks: list[ResultCheck] = Field(max_length=32)
+    message: _Text | None = None
+
+
+class ValidateResult(_Model):
+    """`JobResult.result` of a completed `connector.validate` job."""
+
+    validation: ValidationBody
+    capabilities: list[Annotated[str, StringConstraints(max_length=64)]] = Field(max_length=64)
+
+
+class HealthBody(_Model):
+    status: Literal["healthy", "degraded", "unreachable"]
+    latency_ms: int | None = Field(default=None, ge=0)
+    detail: _Text | None = None
+
+
+class HealthResult(_Model):
+    """`JobResult.result` of a completed `connector.health` job."""
+
+    health: HealthBody
+
+
+def parse_result_body(job_type: str, body: dict[str, Any]) -> ValidateResult | HealthResult:
+    """Validate a completed result body for its job type. Raises ValueError (pydantic's
+    ValidationError is one) on an oversized body, an unknown job type or a bad shape."""
+    if len(json.dumps(body, separators=(",", ":")).encode()) > MAX_RESULT_BYTES:
+        raise ValueError("result body too large")
+    if job_type == "connector.validate":
+        return ValidateResult.model_validate(body)
+    if job_type == "connector.health":
+        return HealthResult.model_validate(body)
+    raise ValueError("no result model for job type")
 
 
 def canonical_json(model: BaseModel) -> bytes:

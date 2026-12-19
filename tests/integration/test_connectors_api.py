@@ -501,7 +501,10 @@ def test_replacing_credential_deletes_old_secret(
 ) -> None:
     c = create(api_c, org)
     before = owner_sql(
-        settings_for_db.owner_url, org.org_id, "SELECT credential_ref FROM connectors"
+        settings_for_db.owner_url,
+        org.org_id,
+        "SELECT credential_ref FROM connectors WHERE organisation_id = :o",
+        o=org.org_id,
     )[0][0]
     r = api_c.patch(
         f"/v1/connectors/{c['id']}", json={"credential": "sk-new-value"}, headers=auth(org.key)
@@ -514,7 +517,10 @@ def test_replacing_credential_deletes_old_secret(
         o=org.org_id,
     )
     after = owner_sql(
-        settings_for_db.owner_url, org.org_id, "SELECT credential_ref FROM connectors"
+        settings_for_db.owner_url,
+        org.org_id,
+        "SELECT credential_ref FROM connectors WHERE organisation_id = :o",
+        o=org.org_id,
     )[0][0]
     assert [s[0] for s in secrets] == [after] and after != before
 
@@ -729,7 +735,10 @@ def test_planted_credential_absent_from_all_responses_and_logs(
         "SELECT coalesce(details::text, '') FROM audit_events",
     )
     jobs = owner_sql(
-        settings_for_db.owner_url, org.org_id, "SELECT to_jsonb(j)::text FROM connector_jobs j"
+        settings_for_db.owner_url,
+        org.org_id,
+        "SELECT to_jsonb(j)::text FROM connector_jobs j WHERE organisation_id = :o",
+        o=org.org_id,
     )
     assert_not_leaked(
         caplog,

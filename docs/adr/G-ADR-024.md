@@ -23,6 +23,12 @@ M4 moves connector validation and health checks into an isolated worker that rec
    
    The grant is single use: the worker records `grant:{job_id}` with `SET NX`. Keys come from `GOJETA_WORKER_JOB_PUBLIC_KEY` (control plane) and `GOJETA_WORKER_JOB_PRIVATE_KEY` (worker only).
 
+5. **Cross-org ID lookups (M4 Task 6).** Two background processes must find work across tenants before they know the tenant. Each uses an owner-side `SECURITY DEFINER` function (migration 0007), mirroring `auth_lookup_api_key`, with an owner-only `FOR SELECT TO gojeta_owner USING (true)` policy on the table it reads. `EXECUTE` is revoked from `PUBLIC` and granted to `gojeta_app`. Both return identifiers only, which are not secrets; every follow-up read and write runs in a tenant transaction under RLS.
+   - `scheduler_list_health_targets()` → `(organisation_id, connector_id)` of `active`/`degraded` connectors (health scheduler).
+   - `ingestor_list_expired_jobs()` → `(organisation_id, job_id)` of `issued` jobs more than 60 s past `expires_at`, at most 500 per call (ingestor expiry sweep). This second function was added during implementation: the binding plan requires the sweep but gives no other way to enumerate expired jobs across orgs.
+   - Side effect: the owner (migration) role can read `connectors` and `connector_jobs` across orgs, as it already can `api_keys` and `secrets`. The app role cannot.
+6. **Result trust.** The ingestor treats every `results` entry as untrusted: the stream's `organisation_id` only selects the tenant transaction, so a wrong org finds nothing under RLS; `job_id` and `job_type` must match the row; a completed body must match `ValidateResult` or `HealthResult` within 16 KiB. Known residual risk: a compromised worker can forge a result for a job it has seen, within that job's own connector and type.
+
 ## Alternatives
 - *Postgres-backed queue.* Simpler to operate, but the worker would need a database route, which baseline 3.1 forbids.
 - *Celery.* Heavier, adds its own serialisation and retry semantics, and hides delivery counts behind its own model.
