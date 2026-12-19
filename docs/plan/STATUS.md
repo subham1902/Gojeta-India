@@ -23,7 +23,7 @@ Update this file in every PR. Status values: `done`, `in progress`, `next`, `pla
 | M16 | Enterprise expansion | planned | to be written | |
 
 ## Last verified state (19 Dec 2026, M4 task 6, branch `claude/project-thread-dgae0j` on top of `claude/m04-execution-skeleton`)
-- `ruff check .`: pass; `ruff format --check .`: 170 files formatted. `mypy` (strict): no issues in 68 source files. `lint-imports`: 5 contracts kept, 0 broken. `pytest`: 865 passed, 1 warning.
+- `ruff check .`: pass; `ruff format --check .`: 170 files formatted. `mypy` (strict): no issues in 68 source files. `lint-imports`: 5 contracts kept, 0 broken. `pytest`: 873 passed, 1 warning (after merging the task 5 review fixes).
 - Alembic upgrade head, downgrade base, upgrade head against Postgres 16: pass (head is 0007).
 - Web: unchanged since task 5 (lint, typecheck and build passed then). No API change, so `docs/api/openapi.json` is unchanged.
 
