@@ -30,7 +30,7 @@ Update this file in every PR. Status values: `done`, `in progress`, `next`, `pla
 ## Open issues (M4, so far)
 - Migration 0007 adds a third IDs-only RLS bypass, `ingestor_list_expired_jobs()`, for the expiry sweep (G-ADR-024 item 5). Needs owner review.
 - A result that raises while being applied (for example the database is down) stays pending and is retried after the 5-minute `XAUTOCLAIM` idle time, with no cap; a poison result would retry forever. Ingestor and scheduler metrics are in-process counters until Task 9.
-- The worker's `AuthorisedLimitGuard` uses synchronous Redis calls inside the event loop (one job per worker process, so they block only that job).
+- The worker's `AuthorisedLimitGuard` charges counters synchronously inside the event loop with a 2 s Redis socket timeout (not via `asyncio.to_thread`; the contract hook is sync). A stall blocks that job's loop for up to 2 s per call, then the job fails as `worker_error`.
 - A failed revoke commit after the Redis write leaves a `revoked` kill-switch marker on a live connector; it fails safe (the worker refuses its jobs) but needs an operator to clear it.
 - A failed suspend commit after the Redis write leaves a `suspended` kill-switch marker on a still-active connector; it fails safe (the worker refuses its jobs) but needs an operator to clear it.
 
