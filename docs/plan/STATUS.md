@@ -8,7 +8,7 @@ Update this file in every PR. Status values: `done`, `in progress`, `next`, `pla
 | M1 | Repo hardening and enforced boundaries | done | none (recorded in ROADMAP) | #1 |
 | M2 | Tenancy kernel | done | [M02-tenancy-kernel.md](milestones/M02-tenancy-kernel.md) | #1, #2 |
 | M3 | Connector contract, secrets, safe egress, LLM connector | **done** (secret-storage decision recorded in [G-ADR-023](../adr/G-ADR-023.md)) | [M03-connectors-secrets-egress.md](milestones/M03-connectors-secrets-egress.md) | [#8](https://github.com/subham1902/Gojeta-India/pull/8) (plan), [#9](https://github.com/subham1902/Gojeta-India/pull/9) (implementation) |
-| M4 | Execution skeleton, authorisations, connector lifecycle | **in progress** (queue decided: [G-ADR-024](../adr/G-ADR-024.md)) | [M04-execution-skeleton.md](milestones/M04-execution-skeleton.md) | |
+| M4 | Execution skeleton, authorisations, connector lifecycle | **in progress**: tasks 1-4 of 10 done (queue decided: [G-ADR-024](../adr/G-ADR-024.md)) | [M04-execution-skeleton.md](milestones/M04-execution-skeleton.md) | [#10](https://github.com/subham1902/gojeta-india/pull/10) |
 | M5 | Unified AI system registry | planned | to be written | |
 | M6 | Assessments and execution engine | planned (needs G-ADR-022 decided) | to be written | |
 | M7 | Findings, evidence, reports: Slice A | planned (needs object-storage decision) | to be written | |
@@ -22,16 +22,20 @@ Update this file in every PR. Status values: `done`, `in progress`, `next`, `pla
 | M15 | Continuous assurance | planned | to be written | |
 | M16 | Enterprise expansion | planned | to be written | |
 
-## Last verified state (18 Dec 2026, branch `claude/m03-implementation`)
-- `ruff check .`: pass; `ruff format --check .`: 124 files formatted. `mypy` (strict): no issues in 47 source files. `lint-imports`: 5 contracts kept, 0 broken. `pytest` (with `GOJETA_REQUIRE_DB=1`): 573 passed, 1 warning.
-- Alembic upgrade head, downgrade base, upgrade head against Postgres 16: pass (head is 0005).
-- Web: lint, typecheck and build pass. `docs/api/openapi.json` matches the app (contract test).
+## Last verified state (19 Dec 2026, M4 task 4, branch `claude/project-thread-dgae0j` on top of `claude/m04-execution-skeleton`)
+- `ruff check .`: pass; `ruff format --check .`: 158 files formatted. `mypy` (strict): no issues in 65 source files. `lint-imports`: 5 contracts kept, 0 broken. `pytest` (with `GOJETA_REQUIRE_DB=1`): 814 passed, 1 warning.
+- Alembic upgrade head, downgrade base, upgrade head against Postgres 16: pass (head is 0006).
+- Web: lint, typecheck and build pass. `docs/api/openapi.json` regenerated and matches the app.
+
+## Open issues (M4, so far)
+- Connector results are not ingested yet (Task 6): a dispatched validate job leaves the connector in `validating` until the ingestor and its expiry sweep exist.
+- A failed revoke commit after the Redis write leaves a `revoked` kill-switch marker on a live connector; it fails safe (the worker refuses its jobs) but needs an operator to clear it.
 
 ## Open issues (M3)
 - The local secret store is dev-only until the M9 KMS decision; no real customer credentials before then.
 - The `allow_private_networks` runner path is M13; the cloud code path hard-codes it off.
-- The connector lifecycle API is M4. `gojeta.execution.scheduler` cannot import `control_plane`, so health-job credential grants must be issued by a control-plane component acting with `actor_type="service"`.
-- Failed `SecretStore.get` audit rows (SecretNotFound/SecretDecryptError) are written on the caller's transaction and are lost if the caller lets the exception roll back. M4 must resolve credentials through one control-plane helper that catches store errors, commits the audit, then re-raises; ADR-023's "every get is audited" holds only with that helper.
+- Health-job credential grants must be issued by a control-plane component acting with `actor_type="service"` (Task 6 scheduler).
+- Closed in M4 task 4: failed credential reads are now audited durably through `gojeta.control_plane.secrets.resolve.resolve_credential`.
 - `HttpTransportError` (TLS failure, bad gzip, too many redirects) maps to a retryable `ConnectorTimeout` per the plan; reconsider a non-retryable transport error in a later milestone.
 - The `StarletteDeprecationWarning` (one warning) comes from the httpx `TestClient`.
 

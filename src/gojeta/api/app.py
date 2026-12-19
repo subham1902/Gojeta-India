@@ -9,6 +9,8 @@ from gojeta.api.envelope import RequestIdMiddleware, envelope, register_error_ha
 from gojeta.api.routes.api_keys import router as api_keys_router
 from gojeta.api.routes.audit_events import router as audit_events_router
 from gojeta.api.routes.authorisations import router as authorisations_router
+from gojeta.api.routes.connector_types import router as connector_types_router
+from gojeta.api.routes.connectors import router as connectors_router
 from gojeta.api.routes.organisations import router as organisations_router
 from gojeta.api.routes.projects import router as projects_router
 from gojeta.common.config import get_settings
@@ -51,6 +53,8 @@ def create_app() -> FastAPI:
     application.include_router(api_keys_router)
     application.include_router(audit_events_router)
     application.include_router(authorisations_router)
+    application.include_router(connectors_router)
+    application.include_router(connector_types_router)
     return application
 
 

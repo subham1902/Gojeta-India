@@ -383,6 +383,16 @@ def find_covering(
     conn: Connection, ctx: RequestContext, project_id: str, url: str, now: datetime
 ) -> AuthorisationOut | None:
     """Newest in-force authorisation of the project that covers `url`, else None."""
+    return find_covering_all(conn, ctx, project_id, [url], now)
+
+
+def find_covering_all(
+    conn: Connection, ctx: RequestContext, project_id: str, urls: list[str], now: datetime
+) -> AuthorisationOut | None:
+    """Newest in-force authorisation of the project that covers every URL in `urls` (a
+    non-empty list), else None. One authorisation must cover them all."""
+    if not urls:
+        return None
     rows = conn.execute(
         text(
             f"SELECT {_COLUMNS} FROM authorisations WHERE organisation_id = :org"
@@ -393,6 +403,6 @@ def find_covering(
     )
     for r in rows:
         a = _to_out(r)
-        if covers(a, url, now):
+        if all(covers(a, url, now) for url in urls):
             return a
     return None

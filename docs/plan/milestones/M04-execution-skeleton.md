@@ -311,7 +311,7 @@ An opus review of this plan (19 Dec 2026) found 6 Critical and 16 Important issu
 - **`dispatcher.py`:** `issue_job(org_id, *, connector: ConnectorOut, job_type: JobType, authorisation: AuthorisationOut, queue: JobQueue, settings) -> str` returns the `job_id`. It is also used by the scheduler.
 - **Endpoints** (scopes `connectors:read` and `connectors:write`): `POST|GET /v1/connectors`, `GET|PATCH /v1/connectors/{id}`, `POST /v1/connectors/{id}/validate` (202), `POST /v1/connectors/{id}/suspend`, `POST /v1/connectors/{id}/revoke`, `GET /v1/connectors/{id}/health`, and `GET /v1/connector-types` (`registry.list_types()`; any authenticated key). Writes are idempotent and audited.
 
-- [ ] **Step 1: Write failing tests:**
+- [x] **Step 1: Write failing tests:**
   - `test_every_listed_transition_and_no_other` (unit, exhaustive over 8×8 events).
   - `test_create_returns_credential_configured_never_credential`.
   - `test_unknown_type_and_bad_config_are_422_without_echo` (planted value is not in the body).
@@ -322,10 +322,10 @@ An opus review of this plan (19 Dec 2026) found 6 Critical and 16 Important issu
   - `test_failed_credential_read_audit_survives` (`resolve_credential` on a tampered secret: the error audit row is visible after the exception).
   - `test_cross_tenant_connector_is_404`.
   - `test_planted_credential_absent_from_all_responses_and_logs`.
-- [ ] **Step 2: Run.** Expected: FAIL.
-- [ ] **Step 3: Implement.** The queue for the API is built from `REDIS_URL` in a dependency that tests override.
-- [ ] **Step 4: Run** the new tests and the gates. Regenerate `docs/api/openapi.json` (`python -m gojeta.cli export-openapi`). Expected: PASS.
-- [ ] **Step 5: Commit** `M4.4: connector lifecycle and API`
+- [x] **Step 2: Run.** Expected: FAIL.
+- [x] **Step 3: Implement.** The queue for the API is built from `REDIS_URL` in a dependency that tests override.
+- [x] **Step 4: Run** the new tests and the gates. Regenerate `docs/api/openapi.json` (`python -m gojeta.cli export-openapi`). Expected: PASS.
+- [x] **Step 5: Commit** `M4.4: connector lifecycle and API`
 
 ---
 
@@ -651,6 +651,13 @@ An opus review of this plan (19 Dec 2026) found 6 Critical and 16 Important issu
 - The job protocol and queue live in `gojeta.common.jobs`, not in `gojeta.execution.job_protocol` or `gojeta.execution.queue` (G-ADR-024).
 - The health scheduler lives in `gojeta.control_plane.scheduler` (G-ADR-024), using a `SECURITY DEFINER` lookup (migration 0007).
 - Added: the `connector_jobs` table (the job record the ingestor validates against), a `POST /v1/connectors/{id}/suspend` endpoint (ROADMAP lists a manual suspend transition but no route), the `llm.anthropic_messages` connector, `scripts/live_smoke.py` and `/metrics` with Grafana dashboards (G-ADR-025).
+- Task 4 (implementation notes):
+  - Validating a **suspended** connector clears the suspend kill-switch marker when the job is dispatched (compare-and-delete: only the value `suspended`, never `revoked`), not when it reaches `active`: otherwise the worker would refuse the very validation job that reactivates it.
+  - The dispatcher is split: `record_job` (in the API transaction) plus `Dispatcher.dispatch` (after commit). The Task 6 scheduler calls the same two steps with a `service` context.
+  - `resolve_credential` lives in `gojeta.control_plane.secrets.resolve`.
+  - The idempotency hash replaces a body's `credential` with an HMAC-SHA256 under the pepper (implemented, not just recorded).
+  - `PATCH /v1/connectors/{id}` is not keyed by `Idempotency-Key` (it is naturally idempotent); the connector POSTs are.
+  - `POST /v1/connectors/{id}/revoke` takes an optional `{reason}`. A missing job signing key gives 503 on validate and leaves the connector unchanged.
 - `test.execute` jobs are defined in the protocol, but the worker answers them `unsupported_job_type` until M6.
 
 ## Exit checklist (ROADMAP M4)
