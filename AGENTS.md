@@ -58,13 +58,12 @@ Python package: `src/gojeta/`. Web: `apps/web/`. Migrations: `infrastructure/mig
 - A test can only pass by weakening a security control.
 
 ## 8. Current state and next steps (handoff; OVERWRITE this section after every step, never append)
-_Last updated: 19 Dec 2026, after M4 task 4._
+_Last updated: 19 Dec 2026, after M4 task 4 review fixes._
 
-- **Milestone:** M4 (execution skeleton, authorisations, connector lifecycle). Tasks 1-4 of 10 done. Plan: `docs/plan/milestones/M04-execution-skeleton.md` (its "Pre-flight review amendments" are binding).
-- **Branches:** M4 work lives on `claude/m04-execution-skeleton` (draft PR #10). Task 4 is on `claude/project-thread-dgae0j`, opened as a draft PR into the M4 branch; merge it there before starting task 5.
-- **Task 4 delivered:** `control_plane/connectors/{lifecycle,service}.py` (explicit 64-cell state machine, CRUD, validate, suspend, revoke, health), `control_plane/jobs/dispatcher.py` (`record_job` in the API transaction, then `Dispatcher.dispatch` after commit: resolve, seal, sign, enqueue; any failure marks the job and connector `failed`), `control_plane/secrets/resolve.py`, routes `api/routes/{connectors,connector_types}.py`, contract attributes `target_field` and `required_capabilities`.
+- **Milestone:** M4 (execution skeleton, authorisations, connector lifecycle). Tasks 1-4 of 10 done and reviewed. Plan: `docs/plan/milestones/M04-execution-skeleton.md` (its "Pre-flight review amendments" are binding).
+- **Branch:** `claude/m04-execution-skeleton` (draft PR #10). Work directly on it, or open a PR into it.
+- **Task 4 review fix (b42c68a):** every covered validate clears a `suspended` kill-switch marker before resolving the credential, so a suspended connector can't get stuck unvalidatable.
 - **Next task: 5, isolated worker** (`gojeta.execution.worker`). Use `WorkerSettings`, `verify_job`, `open_credential`, `NonceStore`, the kill-switch keys `killswitch:connector:{id}` (values `suspended` or `revoked`), `killswitch:global` and `revoked:ath:{id}`, and the limits in the envelope.
-- **Then:** task 6 (result ingestor and expiry sweep, health scheduler reusing `record_job` + `dispatch` with a `service` context, migration 0007), 7 (containers), 8 (Anthropic connector), 9 (metrics), 10 (docs and exit).
-- **Local setup that works without Docker:** `service postgresql start`, `redis-server --daemonize yes --save ""`, create role `gojeta` (superuser, password from `.env.example`), `set -a; . ./.env; set +a; python -m gojeta.cli db-bootstrap`, then the gates in section 4. Set `GOJETA_SECRET_KEK` in `.env`.
+- **Then:** task 6 (result ingestor and expiry sweep, health scheduler reusing `record_job` + `dispatch` with a `service` context, migration 0007), 7 (containers), 8 (Anthropic connector with a keyless live probe: owner decision, no API key), 9 (metrics), 10 (docs and exit).
+- **Local setup:** `docker compose up -d` (if the Docker daemon is down: start `dockerd`), or without Docker: `service postgresql start`, `redis-server --daemonize yes --save ""`, create role `gojeta` (superuser, password from `.env.example`), `set -a; . ./.env; set +a; python -m gojeta.cli db-bootstrap`. Then the gates in section 4.
 - **Open decisions for the human:** none blocking task 5. See `docs/plan/STATUS.md` for open issues.
-
