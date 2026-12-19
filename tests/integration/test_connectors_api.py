@@ -193,6 +193,31 @@ def test_create_returns_credential_configured_never_credential(
     assert "connector.created" in audit_actions(settings_for_db.owner_url, org.org_id, c["id"])
 
 
+def test_idempotency_hash_never_covers_raw_credential(
+    api_c: TestClient, bare_api: TestClient, org: OrgWithKey, settings_for_db: Any
+) -> None:
+    import hashlib
+    import json
+
+    pid = project(api_c, org)
+    raw = json.dumps(conn_body(pid), separators=(",", ":")).encode()
+    h = auth(org.key) | {"Idempotency-Key": "c-1", "Content-Type": "application/json"}
+    r1 = bare_api.post("/v1/connectors", content=raw, headers=h)
+    r2 = bare_api.post("/v1/connectors", content=raw, headers=h)
+    assert r1.status_code == r2.status_code == 201
+    assert r2.headers.get("Idempotent-Replayed") == "true"
+    other = json.dumps(conn_body(pid, credential="sk-different"), separators=(",", ":"))
+    r3 = bare_api.post("/v1/connectors", content=other.encode(), headers=h)
+    assert r3.status_code == 409 and r3.json()["error"]["code"] == "IDEMPOTENCY_KEY_REUSED"
+    stored = owner_sql(
+        settings_for_db.owner_url,
+        org.org_id,
+        "SELECT request_hash FROM idempotency_keys WHERE key = 'c-1'",
+    )[0][0]
+    naive = hashlib.sha256(b"POST|/v1/connectors|" + raw).hexdigest()
+    assert stored != naive
+
+
 def test_connector_types_listed_for_any_key(api_c: TestClient, mint_org: MintOrg) -> None:
     bare = mint_org(scopes=[])
     r = api_c.get("/v1/connector-types", headers=auth(bare.key))
@@ -211,6 +236,7 @@ def test_connector_types_listed_for_any_key(api_c: TestClient, mint_org: MintOrg
         {"config": {"base_url": "http://api.example.com/v1", "model": PLANTED}},
         {"config": {"base_url": BASE, "model": "m", "extra": PLANTED}},
         {"config": {"base_url": f"https://u:{PLANTED}@api.example.com/v1", "model": "m"}},
+        {"config": {"base_url": BASE, "model": "m\u0000x"}},
     ],
 )
 def test_unknown_type_and_bad_config_are_422_without_echo(

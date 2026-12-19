@@ -167,13 +167,16 @@ def _validate_config(cls: type[AssuranceConnector], config: dict[str, Any]) -> B
     if size > MAX_CONFIG_BYTES:
         raise _invalid([{"loc": ["body", "config"], "msg": "config is too large"}])
     try:
-        return cls.config_model.model_validate(config)
+        model = cls.config_model.model_validate(config)
     except ValidationError as e:
         errors = [
             {"loc": ["body", "config", *[str(p) for p in err["loc"]]], "msg": str(err["msg"])}
             for err in e.errors(include_url=False, include_input=False, include_context=False)
         ]
         raise _invalid(errors) from None
+    if "\\u0000" in json.dumps(model.model_dump(mode="json")):
+        raise _invalid([{"loc": ["body", "config"], "msg": "must not contain NUL characters"}])
+    return model
 
 
 def required_urls(cls: type[AssuranceConnector], config: dict[str, Any]) -> list[str]:
