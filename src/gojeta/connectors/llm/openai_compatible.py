@@ -261,6 +261,8 @@ class OpenAICompatibleConnector:
         "no vision",
         "seed support depends on the target",
     ]
+    target_field: ClassVar[str] = "base_url"
+    required_capabilities: ClassVar[frozenset[str]] = frozenset({"chat"})
 
     # ------------------------------------------------------------------ transport
 

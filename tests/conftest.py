@@ -139,7 +139,11 @@ def mint_org(settings_for_db: Any) -> MintOrg:
     return _mint
 
 
-_IDEMPOTENT_POSTS = {"/v1/projects", "/v1/api-keys", "/v1/authorisations"}
+_IDEMPOTENT_POSTS = {"/v1/projects", "/v1/api-keys", "/v1/authorisations", "/v1/connectors"}
+_IDEMPOTENT_ACTIONS = (
+    ("/v1/authorisations/", ("/revoke",)),
+    ("/v1/connectors/", ("/validate", "/suspend", "/revoke")),
+)
 
 
 class _AutoKeyClient(TestClient):
@@ -149,7 +153,10 @@ class _AutoKeyClient(TestClient):
         path = str(url).split("?")[0]
         if method.upper() == "POST" and (
             path in _IDEMPOTENT_POSTS
-            or (path.startswith("/v1/authorisations/") and path.endswith("/revoke"))
+            or any(
+                path.startswith(prefix) and path.endswith(suffixes)
+                for prefix, suffixes in _IDEMPOTENT_ACTIONS
+            )
         ):
             headers = dict(kwargs.get("headers") or {})
             if not any(k.lower() == "idempotency-key" for k in headers):
