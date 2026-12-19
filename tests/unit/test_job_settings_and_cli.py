@@ -11,7 +11,7 @@ from gojeta.common.jobs.signing import load_private_key, parse_verify_keys
 def test_worker_settings_ignore_env_file_and_need_no_database(
     monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
-    for name in ("DATABASE_URL", "MIGRATION_DATABASE_URL", "DATABASE_ADMIN_URL"):
+    for name in ("DATABASE_URL", "MIGRATION_DATABASE_URL", "DATABASE_ADMIN_URL", "GOJETA_ENV"):
         monkeypatch.delenv(name, raising=False)
     (tmp_path / ".env").write_text("GOJETA_JOB_VERIFY_KEYS=from-file\n")
     monkeypatch.chdir(tmp_path)
