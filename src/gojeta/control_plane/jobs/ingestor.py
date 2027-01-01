@@ -11,8 +11,10 @@ Every result is untrusted (a compromised worker can write to `results`). It is a
 - the row is still `issued` (else acked as a duplicate: ingestion is idempotent).
 
 Then, under row locks on the job and the connector, a revoked connector, a revoked or expired
-authorisation, a superseded validate job or an invalid lifecycle transition discards the job and
-leaves the connector unchanged. Otherwise the lifecycle event is applied and audited as the
+authorisation, a superseded validate job or an invalid lifecycle transition discards the job. A
+discarded validate job whose connector is still `validating` (any reason but `superseded`) moves
+the connector to `failed` with the discard code as `status_reason`, audited, in the same
+transaction: no connector is ever stranded in `validating`. Otherwise the connector is unchanged. Otherwise the lifecycle event is applied and audited as the
 `ingestor` service. Each loop first runs the expiry sweep over `issued` jobs that are more than 60 s
 past `expires_at` (`failed`/`expired_no_result`, then the failure event).
 
@@ -202,6 +204,7 @@ class ResultIngestor:
                 except (ValueError, ValidationError, TypeError):
                     return "invalid_result"
             ctx = service_context(org, "ingestor")
+            connector = None
             try:
                 connector = self._lock_connector(conn, org, job.connector_id)
                 self._check_scope(conn, org, job, connector, now)
@@ -213,6 +216,7 @@ class ResultIngestor:
                     raise _Discard("unsupported_job_type")
             except _Discard as d:
                 self._finish(conn, job.id, org, "discarded", d.code, None)
+                self._fail_stranded_validation(conn, ctx, job, connector, d.code)
                 self.metrics[f"discarded:{d.code}"] += 1
                 return "discarded"
             except InvalidTransition:
@@ -249,10 +253,37 @@ class ResultIngestor:
             ),
             {"a": job.authorisation_id, "o": org},
         ).first()
-        if auth is None or auth.status != "active" or auth.valid_until <= now:
+        if auth is None or auth.status != "active":
             raise _Discard("authorisation_revoked")
+        if auth.valid_until <= now:
+            raise _Discard("authorisation_expired")
         if job.job_type == "connector.validate" and _superseded(conn, org, job):
             raise _Discard("superseded")
+
+    def _fail_stranded_validation(
+        self, conn: Connection, ctx: RequestContext, job: Any, connector: Any, code: str
+    ) -> None:
+        """A discarded validate result must never leave its connector in `validating`: nothing
+        else would move it (the job is no longer `issued`, so the sweep skips it). Only a
+        superseded job leaves the connector alone, because the newer job still decides."""
+        if (
+            connector is None
+            or job.job_type != "connector.validate"
+            or code == "superseded"
+            or Status(connector.status) is not Status.validating
+        ):
+            return
+        new = next_status(Status.validating, Event.job_failed)
+        conn.execute(
+            text(
+                "UPDATE connectors SET status = :s, status_reason = :r, updated_at = now()"
+                " WHERE id = :c AND organisation_id = :o"
+            ),
+            {"s": new.value, "r": code, "c": connector.id, "o": ctx.organisation_id},
+        )
+        self._audit(
+            conn, ctx, "connector.validation_failed", connector.id, "error", job.id, reason=code
+        )
 
     # -- validate ---------------------------------------------------------------------------
     def _apply_validate(
