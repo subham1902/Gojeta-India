@@ -30,9 +30,9 @@ Update this file in every PR. Status values: `done`, `in progress`, `next`, `pla
 
 ## Open issues (M4, so far)
 - The worker, ingestor and scheduler metrics endpoints have no authentication; they are reachable only on the internal `queue` network. Revisit with the M9 hosting decision.
-- Migration 0007 adds a third IDs-only RLS bypass, `ingestor_list_expired_jobs()`, for the expiry sweep (G-ADR-024 item 5). Needs owner review.
+- Migration 0007 adds a third IDs-only RLS bypass, `ingestor_list_expired_jobs()`, for the expiry sweep (G-ADR-024 item 5). Accepted by the owner on 1 Jan 2027.
 - A result that raises while being applied is retried after the 5-minute `XAUTOCLAIM` idle time and dropped after 3 deliveries (task 6 review fixes).
-- The keyless Anthropic live probe (`scripts/live_smoke.py`) has not been run against the real API; it needs the owner's go-ahead and direct egress. Real-model generation is covered only by the fake target.
+- The keyless Anthropic live probe (`scripts/live_smoke.py`): the owner allowed one run (1 Jan 2027). Run from the cloud dev sandbox at b427f1f it reported `passed: false, reachable: false`: that sandbox's egress re-signs TLS with its own CA, so certificate verification against the public roots fails and the connector correctly refuses. The probe has to run from a machine with direct, uninspected egress (`python scripts/live_smoke.py`, no key). Real-model generation is covered only by the fake target.
 - Raw-socket access from the worker to the metadata IP and private ranges must be blocked by the deployment (DOCKER-USER rule or NetworkPolicy); CI checks it only at the SafeHttpClient layer (`docs/operations/worker-isolation.md`).
 - The worker's `AuthorisedLimitGuard` charges counters synchronously inside the event loop with a 2 s Redis socket timeout (not via `asyncio.to_thread`; the contract hook is sync). A stall blocks that job's loop for up to 2 s per call, then the job fails as `worker_error`.
 - A failed revoke commit after the Redis write leaves a `revoked` kill-switch marker on a live connector; it fails safe (the worker refuses its jobs) but needs an operator to clear it.
