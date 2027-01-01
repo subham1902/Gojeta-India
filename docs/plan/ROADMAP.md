@@ -274,6 +274,8 @@ class AssuranceConnector(Protocol):
 ---
 
 ### M4: Execution-plane skeleton, authorisations, connector lifecycle
+**Status (1 Jan 2027):** implemented, in review (PR #10; task plan `milestones/M04-execution-skeleton.md`). Where the code differs from this section, the plan's "Deviations from ROADMAP" and [G-ADR-024](../adr/G-ADR-024.md) win: the job protocol lives in `gojeta.common.jobs` (not `gojeta.execution.job_protocol`), `SignedJob` carries the raw `envelope_b64`, and the queue is Redis Streams behind `JobQueue`.
+
 **Goal:** connector validation and health checks run in an isolated worker through signed jobs, never in the API process (baseline 3.1). Authorisations exist so that connectors can be activated only within a signed scope.
 
 **Job protocol** (`gojeta.execution.job_protocol`; specified here once and reused by the runner in M13):
