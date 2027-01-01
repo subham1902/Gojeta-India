@@ -15,6 +15,7 @@ import redis
 from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
+from fixtures.targets.fake_anthropic import make_app as make_anthropic_app
 from fixtures.targets.fake_openai import make_app
 from helpers import MintOrg, OrgWithKey, system_ctx
 from pydantic import ValidationError
@@ -206,6 +207,31 @@ def fake_http(fake_openai_app: Starlette) -> SafeHttpClient:
 
     return SafeHttpClient.for_cloud(
         resolver=resolver, transport=httpx.ASGITransport(app=fake_openai_app)
+    )
+
+
+FAKE_ANTHROPIC_HOST = "fake-anthropic.test"
+
+
+@pytest.fixture
+def fake_anthropic_app(request: pytest.FixtureRequest) -> Starlette:
+    """The fake Anthropic Messages target; choose a behaviour with
+    `@pytest.mark.parametrize("fake_anthropic_app", ["overloaded"], indirect=True)`."""
+    return make_anthropic_app(getattr(request, "param", "echo"))
+
+
+@pytest.fixture
+def fake_anthropic_http(fake_anthropic_app: Starlette) -> SafeHttpClient:
+    """Cloud SafeHttpClient wired to the fake Anthropic app in memory. Use
+    `https://fake-anthropic.test` URLs."""
+
+    async def resolver(host: str, port: int) -> list[str]:
+        if host == FAKE_ANTHROPIC_HOST:
+            return [FAKE_OPENAI_IP]
+        raise AssertionError(f"unexpected host in test: {host!r}")
+
+    return SafeHttpClient.for_cloud(
+        resolver=resolver, transport=httpx.ASGITransport(app=fake_anthropic_app)
     )
 
 

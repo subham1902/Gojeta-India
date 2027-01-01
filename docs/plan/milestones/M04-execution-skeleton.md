@@ -565,7 +565,7 @@ An opus review of this plan (19 Dec 2026) found 6 Critical and 16 Important issu
   - The parsing is in `classify_keyless_probe(status: int, headers: Mapping[str,str], body: bytes) -> ProbeResult` so it can be unit-tested on recorded-shape fixtures without the network.
   - The file sits outside `tests/` and its docstring says it is manual and not for CI. It needs outbound access to the API host, and running it from a session needs the owner's go-ahead.
 
-- [ ] **Step 1: Write failing tests** (fake target):
+- [x] **Step 1: Write failing tests** (fake target):
   - `test_validate_ok`, `test_validate_unknown_model_failed_check`, `test_validate_bad_key_auth_error`
   - `test_execute_maps_system_messages_and_usage`, `test_sampling_params_only_when_set`, `test_seed_omitted`
   - `test_refusal_stop_reason_passthrough`
@@ -575,10 +575,10 @@ An opus review of this plan (19 Dec 2026) found 6 Critical and 16 Important issu
   - the contract suite passes for both connector types
   - `test_keyless_probe_classification`: a 401 `authentication_error` envelope passes; 200, 403, a 401 with an HTML body, a 401 with another error type, and a timeout all fail.
   - `test_live_smoke_script_is_not_collected`: pytest's collected node IDs contain no `scripts/`, and the script imports without network access.
-- [ ] **Step 2: Run.** Expected: FAIL.
-- [ ] **Step 3: Implement** the connector, the fake target and the script.
-- [ ] **Step 4: Run** the new tests, the contract suite and the gates. Expected: PASS.
-- [ ] **Step 5: Commit** `M4.8: native anthropic connector and manual live smoke`
+- [x] **Step 2: Run.** Expected: FAIL.
+- [x] **Step 3: Implement** the connector, the fake target and the script.
+- [x] **Step 4: Run** the new tests, the contract suite and the gates. Expected: PASS.
+- [x] **Step 5: Commit** `M4.8: native anthropic connector and manual live smoke`
 
 ---
 
@@ -681,6 +681,13 @@ An opus review of this plan (19 Dec 2026) found 6 Critical and 16 Important issu
   - Services get explicit environment lists, not `env_file`. `MIGRATION_DATABASE_URL` is now optional in `Settings` (`require_migration_url()` for migrations and owner CLI commands), so long-running services never receive the owner credentials.
   - `RedisStreamsQueue.from_url` sets a 30 s socket timeout and caps blocking reads at 20 s: redis-py 8 applies a ~5 s read timeout by default, which broke the ingestor's 5 s blocking read in the container.
   - The isolation test also checks capabilities, `no_new_privs`, writable `/tmp`, denied `SET` on `killswitch:*`/`revoked:*`, denied `DEL` from Lua, and positive grants for the `api` and `scheduler` users.
+- Task 8 (implementation notes):
+  - The model name goes into the URL path, so the config restricts it to `^[A-Za-z0-9][A-Za-z0-9._:@-]{0,199}$`; `anthropic_version` must look like `YYYY-MM-DD` (no header injection). `extra_headers` may carry `anthropic-beta` but never `x-api-key`, `authorization` or `anthropic-version`, and are dropped on redirects like the key.
+  - The real API answers 404 both for an unknown model and (on some gateways) for a missing models endpoint, so every 404/405 from `GET /v1/models/{model}` falls back to the 1-token `POST /v1/messages`. A reported ID is accepted only if it is the configured model or a dated form of it, and matches the same pattern before it is shown in the check detail (`resolved to <id>`).
+  - `raw_request` is `{"body": ..., "omitted_params": [...]}` so a dropped `seed` is visible. A request with only system messages is `ConnectorUnsupported` (the API needs one turn).
+  - `get_system_metadata` reports provider `anthropic` and the resolved model ID. Shared HTTP helpers moved to `connectors/llm/_common.py` (no behaviour change for the OpenAI connector).
+  - The live probe records responses through a `SafeHttpClient` subclass so it can report the wire facts the connector maps away; it is tested offline against the fake target. It has **not** been run against the real API: that needs the owner's go-ahead, and this session's egress goes through a proxy that `SafeHttpClient` (no env proxies) does not use.
+  - Generation through a real model (tokens, `stop_reason`) is not live-tested; only the fake target built from the documented schema covers it.
 - `test.execute` jobs are defined in the protocol, but the worker answers them `unsupported_job_type` until M6.
 
 ## Exit checklist (ROADMAP M4)
@@ -688,6 +695,6 @@ An opus review of this plan (19 Dec 2026) found 6 Critical and 16 Important issu
 - [x] Job tampering, expiry, replay, unknown key and revoked authorisation are rejected (`tests/security/test_job_protocol.py`, Task 6)
 - [x] The worker cannot reach Postgres (by name, gateway or host), cannot run privileged Redis commands, and is refused the metadata IP by SafeHttpClient; it runs non-root with a read-only filesystem (`test_compose_isolation.py` in CI). Raw-socket metadata blocking is documented as a deployment control.
 - [ ] No secret appears in API responses, logs, job results, dead letters or metrics (planted-secret tests in Tasks 4, 5 and 9)
-- [ ] An Anthropic connector passes the contract suite, and the keyless live probe exists, is excluded from CI and, where the owner allows it, has been run with its real output in the PR (Task 8)
+- [ ] An Anthropic connector passes the contract suite, and the keyless live probe exists, is excluded from CI and, where the owner allows it, has been run with its real output in the PR (Task 8: contract suite and exclusion done, `tests/contract`, `tests/unit/test_live_smoke.py`; live run waits for the owner)
 - [ ] Alembic up, down and up with head 0007; OpenAPI regenerated
 - [ ] All quality gates pass in CI, and the PR lists each criterion with its proof

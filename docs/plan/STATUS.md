@@ -8,7 +8,7 @@ Update this file in every PR. Status values: `done`, `in progress`, `next`, `pla
 | M1 | Repo hardening and enforced boundaries | done | none (recorded in ROADMAP) | #1 |
 | M2 | Tenancy kernel | done | [M02-tenancy-kernel.md](milestones/M02-tenancy-kernel.md) | #1, #2 |
 | M3 | Connector contract, secrets, safe egress, LLM connector | **done** (secret-storage decision recorded in [G-ADR-023](../adr/G-ADR-023.md)) | [M03-connectors-secrets-egress.md](milestones/M03-connectors-secrets-egress.md) | [#8](https://github.com/subham1902/Gojeta-India/pull/8) (plan), [#9](https://github.com/subham1902/Gojeta-India/pull/9) (implementation) |
-| M4 | Execution skeleton, authorisations, connector lifecycle | **in progress**: tasks 1-7 of 10 done (queue decided: [G-ADR-024](../adr/G-ADR-024.md)) | [M04-execution-skeleton.md](milestones/M04-execution-skeleton.md) | [#10](https://github.com/subham1902/gojeta-india/pull/10) |
+| M4 | Execution skeleton, authorisations, connector lifecycle | **in progress**: tasks 1-8 of 10 done (queue decided: [G-ADR-024](../adr/G-ADR-024.md)) | [M04-execution-skeleton.md](milestones/M04-execution-skeleton.md) | [#10](https://github.com/subham1902/gojeta-india/pull/10) |
 | M5 | Unified AI system registry | planned | to be written | |
 | M6 | Assessments and execution engine | planned (needs G-ADR-022 decided) | to be written | |
 | M7 | Findings, evidence, reports: Slice A | planned (needs object-storage decision) | to be written | |
@@ -22,15 +22,16 @@ Update this file in every PR. Status values: `done`, `in progress`, `next`, `pla
 | M15 | Continuous assurance | planned | to be written | |
 | M16 | Enterprise expansion | planned | to be written | |
 
-## Last verified state (19 Dec 2026, M4 task 7, branch `claude/project-thread-dgae0j` on top of `claude/m04-execution-skeleton`)
-- `ruff check .`: pass; `ruff format --check .`: 173 files formatted. `mypy` (strict): no issues in 68 source files. `lint-imports`: 5 contracts kept, 0 broken. `pytest`: 876 passed, 8 skipped (the Compose isolation tests, which need `GOJETA_COMPOSE_TEST=1`), 1 warning.
-- Compose isolation, against a live local stack (`docker compose up -d postgres redis worker api scheduler`): 8 passed.
+## Last verified state (1 Jan 2027, M4 task 8, branch `claude/project-thread-dgae0j` on top of `claude/m04-execution-skeleton`)
+- `ruff check .`: pass; `ruff format --check .`: 180 files formatted. `mypy` (strict): no issues in 70 source files (`scripts/live_smoke.py` also clean under `mypy --strict`). `lint-imports`: 5 contracts kept, 0 broken. `pytest`: 959 passed, 8 skipped (the Compose isolation tests, which need `GOJETA_COMPOSE_TEST=1`), 1 warning.
+- Compose isolation (task 7 run, unchanged since), against a live local stack (`docker compose up -d postgres redis worker api scheduler`): 8 passed.
 - Alembic upgrade head, downgrade base, upgrade head against Postgres 16: pass (head is 0007).
 - Web: lint, typecheck and build pass. No API change, so `docs/api/openapi.json` is unchanged.
 
 ## Open issues (M4, so far)
 - Migration 0007 adds a third IDs-only RLS bypass, `ingestor_list_expired_jobs()`, for the expiry sweep (G-ADR-024 item 5). Needs owner review.
-- A result that raises while being applied (for example the database is down) stays pending and is retried after the 5-minute `XAUTOCLAIM` idle time, with no cap; a poison result would retry forever. Ingestor and scheduler metrics are in-process counters until Task 9.
+- A result that raises while being applied is retried after the 5-minute `XAUTOCLAIM` idle time and dropped after 3 deliveries (task 6 review fixes). Ingestor and scheduler metrics are in-process counters until Task 9.
+- The keyless Anthropic live probe (`scripts/live_smoke.py`) has not been run against the real API; it needs the owner's go-ahead and direct egress. Real-model generation is covered only by the fake target.
 - Raw-socket access from the worker to the metadata IP and private ranges must be blocked by the deployment (DOCKER-USER rule or NetworkPolicy); CI checks it only at the SafeHttpClient layer (`docs/operations/worker-isolation.md`).
 - The worker's `AuthorisedLimitGuard` charges counters synchronously inside the event loop with a 2 s Redis socket timeout (not via `asyncio.to_thread`; the contract hook is sync). A stall blocks that job's loop for up to 2 s per call, then the job fails as `worker_error`.
 - A failed revoke commit after the Redis write leaves a `revoked` kill-switch marker on a live connector; it fails safe (the worker refuses its jobs) but needs an operator to clear it.
