@@ -24,6 +24,7 @@ from worker_factory import run_once
 from gojeta.common import metrics
 from gojeta.common.ids import new_id
 from gojeta.control_plane.jobs import ingestor as ingestor_module
+from gojeta.control_plane.jobs.ingestor import HEALTH_FAILURE_THRESHOLD
 
 # ---------------------------------------------------------------- end to end
 
@@ -292,6 +293,63 @@ def test_three_failed_health_checks_degrade_then_recover(world: World) -> None:
         r[0] for r in world.sql("SELECT action FROM audit_events WHERE resource_id = :c", c=cid)
     }
     assert {"connector.health_degraded", "connector.health_recovered"} <= actions
+
+
+def test_global_kill_switch_health_refusals_do_not_degrade(world: World) -> None:
+    cid, aid = setup_connector(world)
+    activate(world, cid)
+    before = world.get(cid)
+    for _ in range(HEALTH_FAILURE_THRESHOLD + 2):
+        post_result(world, issue_health_job(world, cid, aid), "connector.health",
+                    status="failed", error_code="killswitch")  # fmt: skip
+        world.ingestor.ingest_once(10)
+    c = world.get(cid)
+    assert (c["status"], c["status_reason"], c["consecutive_health_failures"]) == (
+        "active",
+        None,
+        0,
+    )
+    assert c["last_health"] == before["last_health"]
+    assert world.ingestor.metrics["health_skipped:killswitch"] == HEALTH_FAILURE_THRESHOLD + 2
+    health_audits = world.sql(
+        "SELECT action FROM audit_events WHERE resource_id = :c AND action LIKE 'connector.health%'",
+        c=cid,
+    )
+    assert health_audits == []
+    jobs = [j for j in world.jobs(cid) if j.job_type == "connector.health"]
+    assert {(j.status, j.error_code) for j in jobs} == {("failed", "killswitch")}
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "limit_exceeded",
+        "authorisation_rate_limited",
+        "outside_authorised_scope",
+        "connector_revoked",  # stale marker: the database row is still active
+        "authorisation_revoked",
+    ],
+)
+def test_refusals_of_the_authorisation_itself_do_not_degrade(world: World, code: str) -> None:
+    cid, aid = setup_connector(world)
+    activate(world, cid)
+    for _ in range(HEALTH_FAILURE_THRESHOLD):
+        post_result(world, issue_health_job(world, cid, aid), "connector.health",
+                    status="failed", error_code=code)  # fmt: skip
+        world.ingestor.ingest_once(10)
+    c = world.get(cid)
+    assert (c["status"], c["consecutive_health_failures"]) == ("active", 0)
+
+
+def test_refusal_does_not_reset_a_real_failure_count(world: World) -> None:
+    cid, aid = setup_connector(world)
+    activate(world, cid)
+    post_result(world, issue_health_job(world, cid, aid), "connector.health", result=unreachable())
+    world.ingestor.ingest_once(10)
+    post_result(world, issue_health_job(world, cid, aid), "connector.health",
+                status="failed", error_code="limit_exceeded")  # fmt: skip
+    world.ingestor.ingest_once(10)
+    assert world.get(cid)["consecutive_health_failures"] == 1
 
 
 def test_health_result_after_suspend_is_discarded(world: World) -> None:

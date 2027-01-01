@@ -18,6 +18,10 @@ transaction: no connector is ever stranded in `validating`. Otherwise the connec
 `ingestor` service. Each loop first runs the expiry sweep over `issued` jobs that are more than 60 s
 past `expires_at` (`failed`/`expired_no_result`, then the failure event).
 
+A health result is a signal about the target only if the worker actually tested the target:
+`cancelled` results and failed results with a code in `NOT_HEALTH_SIGNALS` (kill switches,
+revocation markers, the authorisation's own scope, budget or rate) leave the connector untouched.
+
 Nothing from a result body is logged. Reasons written to `status_reason` are reduced to a short
 identifier alphabet.
 """
@@ -56,6 +60,21 @@ from gojeta.control_plane.db import system_transaction, tenant_transaction
 logger = logging.getLogger("gojeta.control_plane.ingestor")
 
 HEALTH_FAILURE_THRESHOLD = 3
+# Failed health results that never tested the target: an operator kill switch (global or
+# connector), a revocation marker (possibly stale), or the authorisation's own scope, budget or
+# per-minute rate. They are not health signals: the job row keeps the code, the connector's
+# failure count, status and last_health are untouched, and nothing is audited (a global kill
+# switch would otherwise write one audit row per tenant).
+NOT_HEALTH_SIGNALS = frozenset(
+    {
+        "killswitch",
+        "connector_revoked",
+        "authorisation_revoked",
+        "limit_exceeded",
+        "authorisation_rate_limited",
+        "outside_authorised_scope",
+    }
+)
 MAX_RESULT_DELIVERIES = 3
 _ORG_ID = re.compile(r"org_[0-9A-HJKMNP-TV-Z]{26}")
 _JOB_ID = re.compile(r"job_[0-9A-HJKMNP-TV-Z]{26}")
@@ -358,6 +377,9 @@ class ResultIngestor:
             raise InvalidTransition
         if result.status == "cancelled":
             return  # not a health signal either way
+        if result.status == "failed" and result.error_code in NOT_HEALTH_SIGNALS:
+            self.metrics[f"health_skipped:{result.error_code}"] += 1
+            return
         if isinstance(body, HealthResult) and body.health.status == "healthy":
             new = next_status(current, Event.health_ok)
             conn.execute(
