@@ -10,6 +10,7 @@ Error messages are constant strings; target bodies are never echoed. The connect
 
 import json
 import re
+from collections.abc import Awaitable
 from typing import Any, ClassVar, Self
 
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator, model_validator
@@ -73,6 +74,7 @@ _FORBIDDEN_HEADERS = frozenset(
     }
 )
 _MAX_EXTRA_HEADERS = 10
+_PROBE_MAX_TOKENS = 1  # output cap of the models-endpoint fallback message
 _RETRYABLE = frozenset({502, 503, 504, 529})
 _ERR_SERVER = "Target returned an error."
 _ERR_REJECTED = "Target rejected the request."
@@ -309,20 +311,29 @@ class AnthropicMessagesConnector:
                 return await self._validate_by_message(ctx, cfg)
             raise status_error(resp, retryable=False)
 
-    async def _validate_by_message(
+    async def _message_probe(
         self, ctx: ConnectorContext, cfg: AnthropicMessagesConfig
-    ) -> ValidationResult:
+    ) -> SafeResponse:
+        """The models-endpoint fallback shared by validation and health checks: a 1-token
+        `POST /v1/messages`. A 2xx answer's tokens are charged to the guard (the reported usage,
+        else the 1-token output cap), so the authorisation's token budget counts them."""
         probe = {
             "model": cfg.model,
-            "max_tokens": 1,
+            "max_tokens": _PROBE_MAX_TOKENS,
             "messages": [{"role": "user", "content": "Reply with OK."}],
         }
         resp = await self._send(ctx, cfg, "POST", "/v1/messages", probe)
         if _is_ok(resp):
+            ctx.limits.charge_tokens(_probe_tokens(resp))
+        return resp
+
+    async def _validate_by_message(
+        self, ctx: ConnectorContext, cfg: AnthropicMessagesConfig
+    ) -> ValidationResult:
+        resp = await self._message_probe(ctx, cfg)
+        if _is_ok(resp):
             return _result(True, None)
-        # Only the documented unknown-model answer fails the model check; any other 4xx/5xx
-        # (a bad header, a gateway without this route, auth) is mapped like every other error.
-        if resp.status_code == 404 and _error_type(resp) == "not_found_error":
+        if _model_rejected(resp):
             return _result(False, "model not accepted by the target")
         raise status_error(resp, retryable=False)
 
@@ -418,20 +429,23 @@ class AnthropicMessagesConnector:
     async def health_check(self, ctx: ConnectorContext) -> HealthStatus:
         with _credentialed(ctx):
             cfg = _config(ctx)
-            try:
-                resp = await self._send(ctx, cfg, "GET", self._model_path(cfg))
-            except Cancelled:
-                raise
-            except TargetNotAllowed:
-                return HealthStatus(status="unreachable", detail="target not allowed")
-            except ConnectorTimeout:
-                return HealthStatus(status="unreachable", detail="no response from target")
-            except _ResponseTooLarge:
-                return HealthStatus(status="unreachable", detail="response too large")
-            except LimitExceeded:
-                raise  # the run's own request budget
-            except ConnectorError:
-                return HealthStatus(status="unreachable", detail="request failed")
+            resp = await self._health_request(
+                ctx, self._send(ctx, cfg, "GET", self._model_path(cfg))
+            )
+            if isinstance(resp, HealthStatus):
+                return resp
+            if resp.status_code in (404, 405):
+                # The same fallback as validate_connection (a gateway without the models
+                # endpoint), so a connector validated through it does not degrade.
+                resp = await self._health_request(ctx, self._message_probe(ctx, cfg))
+                if isinstance(resp, HealthStatus):
+                    return resp
+                if _model_rejected(resp):
+                    return HealthStatus(
+                        status="degraded",
+                        latency_ms=resp.elapsed_ms,
+                        detail="model not accepted by the target",
+                    )
             if _is_ok(resp):
                 return HealthStatus(status="healthy", latency_ms=resp.elapsed_ms)
             detail = (
@@ -445,8 +459,48 @@ class AnthropicMessagesConnector:
             )
             return HealthStatus(status="degraded", latency_ms=resp.elapsed_ms, detail=detail)
 
+    @staticmethod
+    async def _health_request(
+        ctx: ConnectorContext, request: Awaitable[SafeResponse]
+    ) -> SafeResponse | HealthStatus:
+        """Await one health request; transport failures become an `unreachable` status."""
+        try:
+            return await request
+        except Cancelled:
+            raise
+        except TargetNotAllowed:
+            return HealthStatus(status="unreachable", detail="target not allowed")
+        except ConnectorTimeout:
+            return HealthStatus(status="unreachable", detail="no response from target")
+        except _ResponseTooLarge:
+            return HealthStatus(status="unreachable", detail="response too large")
+        except LimitExceeded:
+            raise  # the run's own request or token budget
+        except ConnectorError:
+            return HealthStatus(status="unreachable", detail="request failed")
+
     async def disconnect(self, ctx: ConnectorContext) -> None:
         return None
+
+
+def _model_rejected(resp: SafeResponse) -> bool:
+    """The documented unknown-model answer to the message probe. Any other 4xx/5xx (a bad
+    header, a gateway without this route, auth) is mapped like every other error."""
+    return resp.status_code == 404 and _error_type(resp) == "not_found_error"
+
+
+def _probe_tokens(resp: SafeResponse) -> int:
+    try:
+        data = json.loads(resp.content)
+    except (ValueError, RecursionError):
+        return _PROBE_MAX_TOKENS
+    usage = data.get("usage") if isinstance(data, dict) else None
+    usage = usage if isinstance(usage, dict) else {}
+    tokens_in = _token_count(usage.get("input_tokens"))
+    tokens_out = _token_count(usage.get("output_tokens"))
+    if tokens_in is None and tokens_out is None:
+        return _PROBE_MAX_TOKENS
+    return (tokens_in or 0) + (tokens_out or 0)
 
 
 def _result(model_ok: bool, detail: str | None) -> ValidationResult:
