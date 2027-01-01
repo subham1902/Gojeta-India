@@ -5,7 +5,9 @@ Every result is untrusted (a compromised worker can write to `results`). It is a
 - the stream's `organisation_id` opens a tenant transaction in which RLS shows the job row (a
   wrong or unknown org simply finds nothing: dropped, metric `unknown_job`);
 - the stream's `job_id` and `job_type` match the row, and a completed body matches the job type's
-  result model within 16 KiB (else dropped, metric `invalid_result`; the expiry sweep ends the job);
+  result model within 16 KiB (else dropped, metric `invalid_result`; the expiry sweep ends the job).
+  Entries the queue cannot parse at all (or that were deleted) are dropped by
+  `RedisStreamsQueue.read_results` and counted as `invalid_result` too;
 - the row is still `issued` (else acked as a duplicate: ingestion is idempotent).
 
 Then, under row locks on the job and the connector, a revoked connector, a revoked or expired
@@ -62,7 +64,7 @@ Outcome = Literal["applied", "discarded", "duplicate", "unknown_job", "invalid_r
 
 class ResultQueue(Protocol):
     def read_results(
-        self, consumer: str, block_ms: int
+        self, consumer: str, block_ms: int, on_drop: Callable[[str], None] | None = None
     ) -> list[tuple[str, JobResult, ResultMeta]]: ...
     def ack_result(self, entry_id: str) -> None: ...
     def result_deliveries(self, entry_id: str) -> int: ...
@@ -129,7 +131,8 @@ class ResultIngestor:
             self.metrics["sweep_error"] += 1
             logger.error("expiry sweep failed")
         handled = 0
-        for entry_id, result, meta in self.queue.read_results(self.consumer, block_ms):
+        batch = self.queue.read_results(self.consumer, block_ms, on_drop=self._count_drop)
+        for entry_id, result, meta in batch:
             try:
                 outcome = self.apply(result, meta)
             except Exception:  # noqa: BLE001 - leave it pending; XAUTOCLAIM redelivers it
@@ -154,6 +157,10 @@ class ResultIngestor:
             self.queue.ack_result(entry_id)
             handled += 1
         return handled
+
+    def _count_drop(self, reason: str) -> None:
+        """An entry the queue dropped before parsing (unparseable or deleted)."""
+        self.metrics[reason] += 1
 
     def run_forever(self, block_ms: int = 5000, stop: Callable[[], bool] = lambda: False) -> None:
         while not stop():

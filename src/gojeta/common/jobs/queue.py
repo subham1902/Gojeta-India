@@ -13,6 +13,8 @@ Security notes:
 - Redelivery is terminal for verified jobs (see ``NonceStore``): the queue only counts deliveries.
 """
 
+import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Protocol, cast, get_args
 
@@ -35,6 +37,9 @@ SOCKET_TIMEOUT_S = 30
 MAX_BLOCK_MS = 20_000
 
 ResultMeta = dict[str, str]  # job_id, job_type, organisation_id (untrusted routing fields)
+DROP_INVALID_RESULT = "invalid_result"  # the reason passed to read_results' on_drop
+
+logger = logging.getLogger("gojeta.common.jobs.queue")
 
 
 @dataclass(frozen=True)
@@ -62,7 +67,7 @@ class JobQueue(Protocol):
         self, result: JobResult, *, organisation_id: str, job_type: JobType
     ) -> None: ...
     def read_results(
-        self, consumer: str, block_ms: int
+        self, consumer: str, block_ms: int, on_drop: Callable[[str], None] | None = None
     ) -> list[tuple[str, JobResult, ResultMeta]]: ...
     def ack_result(self, entry_id: str) -> None: ...
     def queue_depths(self) -> dict[str, int]: ...
@@ -260,12 +265,21 @@ class RedisStreamsQueue:
             },
         )
 
-    def read_results(self, consumer: str, block_ms: int) -> list[tuple[str, JobResult, ResultMeta]]:
+    def read_results(
+        self, consumer: str, block_ms: int, on_drop: Callable[[str], None] | None = None
+    ) -> list[tuple[str, JobResult, ResultMeta]]:
+        """Read a batch of results. Entries that cannot be returned (a deleted reclaimed entry,
+        an unparseable one) are acked and deleted so they never loop; each is logged at warning
+        (entry id and reason only, never the payload) and reported to ``on_drop`` with
+        ``DROP_INVALID_RESULT`` so the caller can count it."""
         self._ensure_groups()
         raw: list[tuple[str, dict[str, str]]] = []
-        _next, claimed, _deleted = self._r.xautoclaim(
+        _next, claimed, deleted = self._r.xautoclaim(
             RESULTS_STREAM, INGESTOR_GROUP, consumer, self._idle_ms, "0-0", count=_CLAIM_BATCH
         )
+        # Redis 7 removes pending entries whose stream entry was deleted and lists their ids.
+        for entry_id in deleted or []:
+            self._report_drop(entry_id, "deleted", on_drop)
         raw.extend(claimed)
         if not raw:
             resp = self._r.xreadgroup(
@@ -279,17 +293,29 @@ class RedisStreamsQueue:
                 raw.extend(messages)
         out: list[tuple[str, JobResult, ResultMeta]] = []
         for entry_id, fields in raw:
-            if not fields:  # reclaimed entry that was deleted: drop it
-                self.ack_result(entry_id)
+            if not fields:  # reclaimed entry that was deleted (Redis 6.2 reports it like this)
+                self._drop_result(entry_id, "deleted", on_drop)
                 continue
             try:
                 result = JobResult.model_validate_json(fields["data"])
             except (KeyError, ValidationError):
-                self.ack_result(entry_id)  # unparseable: drop it rather than loop forever
+                # Unparseable: drop it rather than loop forever. Never log the error: a
+                # ValidationError carries the input.
+                self._drop_result(entry_id, "unparseable", on_drop)
                 continue
             meta = {k: fields.get(k, "") for k in ("job_id", "job_type", "organisation_id")}
             out.append((entry_id, result, meta))
         return out
+
+    def _drop_result(self, entry_id: str, why: str, on_drop: Callable[[str], None] | None) -> None:
+        self.ack_result(entry_id)
+        self._report_drop(entry_id, why, on_drop)
+
+    @staticmethod
+    def _report_drop(entry_id: str, why: str, on_drop: Callable[[str], None] | None) -> None:
+        logger.warning("result dropped", extra={"entry_id": entry_id, "reason": why})
+        if on_drop is not None:
+            on_drop(DROP_INVALID_RESULT)
 
     def result_deliveries(self, entry_id: str) -> int:
         """Times this results entry was delivered to a consumer (XPENDING); 0 if unknown."""
