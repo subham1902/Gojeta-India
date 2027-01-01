@@ -29,7 +29,10 @@ from urllib.parse import quote, urljoin, urlsplit
 import httpx
 
 from gojeta.common.net.errors import (
+    HttpConnectError,
+    HttpDnsError,
     HttpTimeoutError,
+    HttpTlsError,
     HttpTransportError,
     SizeLimitError,
     TargetNotAllowedError,
@@ -173,14 +176,18 @@ class _Decoder:
             raise HttpTransportError("truncated compressed body")
 
 
-def _caused_by_ssl(exc: BaseException | None) -> bool:
+def _caused_by(exc: BaseException | None, kind: type[BaseException]) -> bool:
     seen = 0
     while exc is not None and seen < 8:
-        if isinstance(exc, ssl.SSLError):
+        if isinstance(exc, kind):
             return True
         exc = exc.__cause__ or exc.__context__
         seen += 1
     return False
+
+
+def _caused_by_ssl(exc: BaseException | None) -> bool:
+    return _caused_by(exc, ssl.SSLError)
 
 
 def _content_encoding(value: str | None) -> str | None:
@@ -222,6 +229,7 @@ class SafeHttpClient:
         self._transport_factory = transport_factory
         self._ssl_context = ssl_context or _default_ssl_context()
         self._allow_loopback = allow_loopback
+        self._url_guard: Callable[[str], None] | None = None
 
     @classmethod
     def for_cloud(
@@ -295,6 +303,28 @@ class SafeHttpClient:
             ),
             allow_http=base.allow_http if allow_http is None else allow_http,
         )
+        return derived
+
+    def with_url_guard(self, guard: Callable[[str], None]) -> "SafeHttpClient":
+        """A derived client that calls `guard(url)` before every hop, redirects included.
+
+        The guard raises (normally `TargetNotAllowedError`) to refuse a URL. It runs before DNS,
+        so a refused URL is never resolved or connected to. Derived clients keep the guard.
+
+        Guards compose: a derived client runs the existing guard first, then `guard`, so a
+        later call can only narrow what the client may reach, never widen it.
+        """
+        derived = copy.copy(self)
+        previous = self._url_guard
+        if previous is None:
+            derived._url_guard = guard
+        else:
+
+            def chained(url: str) -> None:
+                previous(url)
+                guard(url)
+
+            derived._url_guard = chained
         return derived
 
     # ------------------------------------------------------------------ public API
@@ -420,9 +450,9 @@ class SafeHttpClient:
         except TimeoutError:
             raise HttpTimeoutError("dns timeout") from None
         except OSError:
-            raise HttpTransportError("dns resolution failed") from None
+            raise HttpDnsError("dns resolution failed") from None
         if not answers:
-            raise HttpTransportError("dns returned no addresses")
+            raise HttpDnsError("dns returned no addresses")
         return check_resolved(answers, allow_loopback=self._allow_loopback)
 
     def _build_transport(self, ip: str, sni: str) -> httpx.AsyncHTTPTransport:
@@ -510,8 +540,10 @@ class SafeHttpClient:
         if isinstance(last, httpx.ConnectTimeout):
             raise HttpTimeoutError("connect timed out")
         if _caused_by_ssl(last):
-            raise HttpTransportError("tls handshake or certificate verification failed")
-        raise HttpTransportError("connection failed")
+            if _caused_by(last, ssl.SSLCertVerificationError):
+                raise HttpTlsError("tls certificate verification failed", certificate=True)
+            raise HttpTlsError("tls handshake failed", certificate=False)
+        raise HttpConnectError("connection failed")
 
     async def _follow(
         self,
@@ -524,6 +556,8 @@ class SafeHttpClient:
     ) -> SafeResponse:
         previous: _Target | None = None
         for hop in range(self._policy.max_redirects + 1):
+            if self._url_guard is not None:
+                self._url_guard(url)
             target = self._parse_url(url)
             if previous is not None:
                 if previous.scheme == "https" and target.scheme == "http":

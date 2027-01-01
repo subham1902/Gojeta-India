@@ -1,0 +1,3 @@
+# Reviewed false positives (generic-api-key matched type annotations, not secrets).
+ebce4bd8e0e2c61903cad26c3a502cc2accce2ea:src/gojeta/control_plane/jobs/dispatcher.py:generic-api-key:219
+838c68ff25af9683d48d43f43edd9438e96f02bc:tests/security/test_job_protocol.py:generic-api-key:290

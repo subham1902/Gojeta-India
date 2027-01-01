@@ -32,7 +32,9 @@ Baseline: [`../architecture/baseline-v1.0.md`](../architecture/baseline-v1.0.md)
 | [G-ADR-021](G-ADR-021.md) | v0.1 scope cut (runner, SDKs, webhooks to v0.2) | Accepted |
 | [G-ADR-022](G-ADR-022.md) | Build vs integrate test library | Proposed: decide before M6 |
 | [G-ADR-023](G-ADR-023.md) | Secret storage and key management (interim implementation) | Accepted for dev/CI by delegation; ratify before M9 |
+| [G-ADR-024](G-ADR-024.md) | Job queue (Redis Streams) and job-protocol placement in `gojeta.common.jobs` | Accepted |
+| [G-ADR-025](G-ADR-025.md) | Native Anthropic connector, manual live checks, metrics, web hosting | Accepted |
 
 New ADRs: copy the structure above (Status, Context, Decision, Alternatives, Impact/migration), take the next number, and add a row here.
 
-Open (not frozen; deadlines in G-ADR-019): cloud/region, identity provider, queue beyond Redis, runner packaging, integrations, quotas, HA, SSO/CMK timing.
+Open (not frozen; deadlines in G-ADR-019): cloud/region, identity provider, runner packaging, integrations, quotas, HA, SSO/CMK timing.

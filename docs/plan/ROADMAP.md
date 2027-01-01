@@ -84,7 +84,7 @@ Every milestone's requirements implicitly include this section.
 - **API key format:** `gjk_{env}_{43 chars base64url of 32 random bytes}`, where `env` ∈ `live|test|dev`.
   - Stored: `prefix` (first 16 chars, unique, used for lookup) and `secret_hash` = HMAC-SHA256(`GOJETA_API_KEY_PEPPER`, full key), compared in constant time.
   - The full key is shown once, at creation.
-- **Pre-tenant lookup:** the key lookup runs before the tenant is known. It goes through the `SECURITY DEFINER` function `auth_lookup_api_key(prefix TEXT)`, owned by `gojeta_owner`. This is the only RLS bypass, and it returns only `(key_id, organisation_id, secret_hash, scopes, expires_at, revoked_at)`.
+- **Pre-tenant lookup:** the key lookup runs before the tenant is known. It goes through the `SECURITY DEFINER` function `auth_lookup_api_key(prefix TEXT)`, owned by `gojeta_owner`. It returns only `(key_id, organisation_id, secret_hash, scopes, expires_at, revoked_at)`. M4 adds two IDs-only bypasses for background processes (migration 0007, [G-ADR-024](../adr/G-ADR-024.md)): `scheduler_list_health_targets()` returns `(organisation_id, connector_id)` and `ingestor_list_expired_jobs()` returns `(organisation_id, job_id)`. No other bypass exists.
 - **Scopes:** `projects:read|write`, `connectors:read|write`, `authorisations:read|write`, `systems:read|write`, `assessments:read|write|approve`, `findings:read|write`, `evidence:read`, `reports:read|write`, `audit:read`, `api_keys:admin`, `runners:admin`, `webhooks:admin`, `admin:killswitch` (operator-only, never granted to customer keys).
 
 ### 1.7 Audit
@@ -274,6 +274,8 @@ class AssuranceConnector(Protocol):
 ---
 
 ### M4: Execution-plane skeleton, authorisations, connector lifecycle
+**Status (1 Jan 2027):** implemented, in review (PR #10; task plan `milestones/M04-execution-skeleton.md`). Where the code differs from this section, the plan's "Deviations from ROADMAP" and [G-ADR-024](../adr/G-ADR-024.md) win: the job protocol lives in `gojeta.common.jobs` (not `gojeta.execution.job_protocol`), `SignedJob` carries the raw `envelope_b64`, and the queue is Redis Streams behind `JobQueue`.
+
 **Goal:** connector validation and health checks run in an isolated worker through signed jobs, never in the API process (baseline 3.1). Authorisations exist so that connectors can be activated only within a signed scope.
 
 **Job protocol** (`gojeta.execution.job_protocol`; specified here once and reused by the runner in M13):

@@ -5,7 +5,7 @@
 | Open decision | Decide before | Interim default (dev only) |
 |---|---|---|
 | Secret storage and key management | M3 | Decided for dev/CI in [G-ADR-023](G-ADR-023.md) (`LocalEncryptedSecretStore`); KMS-backed store at M9 |
-| Queue / orchestration | M4 | Redis Streams behind a `JobQueue` protocol |
+| Queue / orchestration | M4 | **Resolved:** Redis Streams behind a `JobQueue` protocol ([G-ADR-024](G-ADR-024.md)) |
 | Object storage provider | M7 | MinIO (S3 API, object lock enabled) in Compose |
 | Judge-model provider and data terms | First use of `llm_judge` | `llm_judge` disabled |
 | Identity provider (OIDC) | M8 | Scoped API keys only |

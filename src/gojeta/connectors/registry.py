@@ -54,6 +54,12 @@ def _validate(cls: type) -> tuple[str, str]:
         value = getattr(cls, attr, None)
         if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
             raise ValueError(f"{attr} must be a list of strings")
+    target_field = getattr(cls, "target_field", None)
+    if not isinstance(target_field, str) or target_field not in config_model.model_fields:
+        raise ValueError("target_field must name a field of config_model")
+    caps = getattr(cls, "required_capabilities", None)
+    if not isinstance(caps, frozenset) or not all(isinstance(c, str) and c for c in caps):
+        raise ValueError("required_capabilities must be a frozenset of strings")
     for name in _METHODS:
         if not inspect.iscoroutinefunction(getattr(cls, name, None)):
             raise ValueError(f"{name} must be an async method")
@@ -95,6 +101,8 @@ class Registry:
                     limitations=list(cls.limitations),  # type: ignore[attr-defined]
                     required_permissions=list(cls.required_permissions),  # type: ignore[attr-defined]
                     config_schema=cls.config_model.model_json_schema(),  # type: ignore[attr-defined]
+                    target_field=cls.target_field,  # type: ignore[attr-defined]
+                    required_capabilities=sorted(cls.required_capabilities),  # type: ignore[attr-defined]
                 )
             )
         return out

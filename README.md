@@ -33,8 +33,8 @@ tests/               unit, integration, contract, security, tenant_isolation, en
 
 ## Local setup
 ```bash
-cp .env.example .env                    # set local passwords (DB admin, owner, app, API key pepper)
-docker compose up -d                    # postgres + redis
+cp .env.example .env                    # set local passwords (DB, API key pepper, REDIS_*_PASSWORD)
+docker compose up -d postgres redis     # Redis runs with per-service ACL users; see .env.example
 python -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev]"
 python -m gojeta.cli db-bootstrap       # create gojeta_owner / gojeta_app roles (uses DATABASE_ADMIN_URL)
@@ -42,6 +42,19 @@ alembic upgrade head                    # runs as gojeta_owner (MIGRATION_DATABA
 uvicorn gojeta.api.app:app --reload     # http://localhost:8000/v1/health/ready, docs at /v1/docs
 pnpm install && pnpm --filter web dev   # http://localhost:3000
 ```
+
+## Running the full stack (M4)
+One image (`infrastructure/docker/Dockerfile`) runs four services: `api`, `worker`, `ingestor` and `scheduler`.
+```bash
+python -m gojeta.cli gen-job-keys >> .env   # job signing and worker grant keys (untracked .env only)
+# also set GOJETA_SECRET_KEK and the five REDIS_*_PASSWORD values in .env
+docker compose up -d postgres redis
+python -m gojeta.cli db-bootstrap && alembic upgrade head   # from the host; services never get the owner URL
+docker compose up -d --build api worker ingestor scheduler
+```
+The worker joins only the `queue` and `egress` networks and has no database settings, runs as uid 10001 with a read-only root filesystem, and has no capabilities. Ports bind to 127.0.0.1. Check the isolation with `GOJETA_COMPOSE_TEST=1 pytest -m compose tests/security/test_compose_isolation.py`; deployment requirements are in [docs/operations/worker-isolation.md](docs/operations/worker-isolation.md). Kill switches (set and clear with `redis-cli` as the Redis `admin` user) and Redis persistence: [docs/operations/kill-switch.md](docs/operations/kill-switch.md).
+
+Metrics: set `GOJETA_METRICS_TOKEN` to enable the API's `GET /metrics` (it answers 404 without one). The worker, ingestor and scheduler serve metrics only on the internal `queue` network. `docker compose --profile observability up -d` adds Prometheus and Grafana (set `GRAFANA_ADMIN_PASSWORD`; Grafana listens on 127.0.0.1:3000 with a provisioned "Gojeta overview" dashboard). See [docs/operations/observability.md](docs/operations/observability.md).
 
 ## Bootstrapping a dev org
 After `alembic upgrade head`, create an organisation and its first API key:
@@ -57,8 +70,12 @@ A connector is a class that implements `AssuranceConnector` (`gojeta.connectors.
 2. Make every outbound call through `ctx.http` (`gojeta.common.net.SafeHttpClient`). Never import `httpx` or `requests`; `tests/unit/test_no_direct_http.py` fails if you do. Take the credential only from `ctx.credential`, pass `ctx.sleep` to `with_retries`, and import nothing from `control_plane`, `api` or `execution`.
 3. Add a harness entry to `HARNESSES` in `tests/contract/test_connector_contract.py`. A registered connector without an entry fails the contract suite.
 
-The fake target is a Starlette app, `tests/fixtures/targets/fake_openai.py`: `make_app("rate_limit")` (behaviours are listed in its docstring), served in memory with `httpx.ASGITransport` through a `SafeHttpClient`; see `tests/conftest.py` (`fake_http`). Tests open no sockets and never wait for backoff.
+Built-in connectors: `llm.openai_compatible` and `llm.anthropic_messages` (native Messages API: `x-api-key`, `anthropic-version`; no streaming, tools or vision).
+
+The fake targets are Starlette apps, `tests/fixtures/targets/fake_openai.py` and `fake_anthropic.py`: `make_app("rate_limit")` (behaviours are listed in their docstrings), served in memory with `httpx.ASGITransport` through a `SafeHttpClient`; see `tests/conftest.py` (`fake_http`, `fake_anthropic_http`). Tests open no sockets and never wait for backoff.
 `LocalEncryptedSecretStore` is for development and CI and refuses `GOJETA_ENV=live`.
+
+`scripts/live_smoke.py` is a manual, keyless connectivity probe against the real Anthropic API: it expects a 401 `authentication_error` and checks that the connector maps it to `ConnectorAuthError`. It sends no key, is never collected by pytest and never runs in CI. Run it only with the owner's go-ahead.
 
 ## API
 Interactive docs: `/v1/docs` (schema at `/v1/openapi.json`; committed snapshot in `docs/api/openapi.json`).

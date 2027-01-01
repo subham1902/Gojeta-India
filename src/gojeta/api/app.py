@@ -8,6 +8,11 @@ from sqlalchemy.exc import SQLAlchemyError
 from gojeta.api.envelope import RequestIdMiddleware, envelope, register_error_handlers
 from gojeta.api.routes.api_keys import router as api_keys_router
 from gojeta.api.routes.audit_events import router as audit_events_router
+from gojeta.api.routes.authorisations import router as authorisations_router
+from gojeta.api.routes.connector_types import router as connector_types_router
+from gojeta.api.routes.connectors import router as connectors_router
+from gojeta.api.routes.metrics import MetricsMiddleware, register_queue_depth_collector
+from gojeta.api.routes.metrics import router as metrics_router
 from gojeta.api.routes.organisations import router as organisations_router
 from gojeta.api.routes.projects import router as projects_router
 from gojeta.common.config import get_settings
@@ -41,6 +46,7 @@ def create_app() -> FastAPI:
     application = FastAPI(
         title="Gojeta API", version="0.0.1", docs_url="/v1/docs", openapi_url="/v1/openapi.json"
     )
+    application.add_middleware(MetricsMiddleware)  # inner: sees the matched route
     application.add_middleware(RequestIdMiddleware)
     register_error_handlers(application)
     application.add_api_route("/v1/health/live", live, methods=["GET"])
@@ -49,6 +55,11 @@ def create_app() -> FastAPI:
     application.include_router(projects_router)
     application.include_router(api_keys_router)
     application.include_router(audit_events_router)
+    application.include_router(authorisations_router)
+    application.include_router(connectors_router)
+    application.include_router(connector_types_router)
+    application.include_router(metrics_router)
+    register_queue_depth_collector()
     return application
 
 

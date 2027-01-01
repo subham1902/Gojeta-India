@@ -27,3 +27,20 @@ class HttpTimeoutError(HttpError):
 
 class HttpTransportError(HttpError):
     """Any other transport, TLS or protocol failure."""
+
+
+class HttpDnsError(HttpTransportError):
+    """The host name did not resolve (or resolved to no address)."""
+
+
+class HttpConnectError(HttpTransportError):
+    """No TCP connection could be made to any resolved address."""
+
+
+class HttpTlsError(HttpTransportError):
+    """A TCP connection was made but the TLS handshake failed. ``certificate`` is True when
+    certificate verification was the cause (for example a TLS-inspecting proxy re-signing)."""
+
+    def __init__(self, reason: str, *, certificate: bool) -> None:
+        super().__init__(reason)
+        self.certificate = certificate

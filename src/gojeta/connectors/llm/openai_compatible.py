@@ -6,13 +6,8 @@ scrubbed from everything returned. Error messages are constant strings; target b
 echoed. The connector never logs.
 """
 
-import contextlib
 import json
-import math
 import re
-from collections.abc import Iterator
-from datetime import UTC, datetime
-from email.utils import parsedate_to_datetime
 from typing import Any, ClassVar, Self
 
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator, model_validator
@@ -22,7 +17,6 @@ from gojeta.common.net.errors import (
     HttpError,
 )
 from gojeta.common.net.safe_http import SafeResponse
-from gojeta.common.secrets_util import scrub
 from gojeta.connectors import registry
 from gojeta.connectors.base.contract import (
     Cancelled,
@@ -46,8 +40,17 @@ from gojeta.connectors.base.contract import (
     run_cancellable,
     with_retries,
 )
+from gojeta.connectors.llm._common import (
+    _credentialed,
+    _header_text_ok,
+    _is_ok,
+    _parse_retry_after,
+    _ResponseTooLarge,
+    _scrub_obj,
+    _TargetUnavailable,
+    _token_count,
+)
 
-_MAX_RETRY_AFTER_S = 60.0
 _HEADER_NAME = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 _FORBIDDEN_HEADERS = frozenset(
     {
@@ -69,10 +72,6 @@ _PROVIDER_HEADER_PREFIXES = (
     ("anthropic-", "anthropic"),
     ("x-groq-", "groq"),
 )
-
-
-def _header_text_ok(value: str) -> bool:
-    return value.isascii() and not any(c in value for c in "\r\n\0")
 
 
 class OpenAICompatibleConfig(BaseModel):
@@ -139,37 +138,6 @@ class OpenAICompatibleConfig(BaseModel):
         return self
 
 
-class _ResponseTooLarge(LimitExceeded):
-    """The target's response exceeded the client's size cap (not the run's request budget)."""
-
-
-class _TargetUnavailable(ConnectorTimeout):
-    """502/503/504: retried like a timeout, but surfaced as a generic error when exhausted."""
-
-
-def _parse_retry_after(value: str | None) -> float | None:
-    if value is None:
-        return None
-    text = value.strip()
-    try:
-        seconds = float(text)
-    except ValueError:
-        try:
-            when = parsedate_to_datetime(text)
-        except (TypeError, ValueError):
-            return None
-        if when.tzinfo is None:
-            when = when.replace(tzinfo=UTC)
-        seconds = (when - datetime.now(UTC)).total_seconds()
-    if math.isnan(seconds):
-        return None
-    return min(max(seconds, 0.0), _MAX_RETRY_AFTER_S)
-
-
-def _is_ok(resp: SafeResponse) -> bool:
-    return 200 <= resp.status_code < 300
-
-
 def _status_error(resp: SafeResponse, *, retryable: bool) -> ConnectorError:
     code = resp.status_code
     if code in (401, 403):
@@ -185,16 +153,6 @@ def _status_error(resp: SafeResponse, *, retryable: bool) -> ConnectorError:
     if code >= 500:
         return ConnectorError(_ERR_SERVER)
     return ConnectorError(_ERR_REJECTED)
-
-
-@contextlib.contextmanager
-def _credentialed(ctx: ConnectorContext) -> Iterator[None]:
-    """Every ConnectorError leaving a public method scrubs the credential in str/repr."""
-    try:
-        yield
-    except ConnectorError as e:
-        e.with_credential(ctx.credential)
-        raise
 
 
 def _config(ctx: ConnectorContext) -> OpenAICompatibleConfig:
@@ -218,22 +176,6 @@ def _model_ids(resp: SafeResponse) -> list[str] | None:
     if not isinstance(data, list):
         return None
     return [m["id"] for m in data if isinstance(m, dict) and isinstance(m.get("id"), str)]
-
-
-def _token_count(value: Any) -> int | None:
-    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
-
-
-def _scrub_obj(obj: Any, secrets: list[bytes]) -> Any:
-    if not secrets:
-        return obj
-    if isinstance(obj, str):
-        return scrub(obj, secrets)
-    if isinstance(obj, list):
-        return [_scrub_obj(v, secrets) for v in obj]
-    if isinstance(obj, dict):
-        return {_scrub_obj(k, secrets): _scrub_obj(v, secrets) for k, v in obj.items()}
-    return obj
 
 
 def _probe_body(model: str, **extra: Any) -> dict[str, Any]:
@@ -261,6 +203,8 @@ class OpenAICompatibleConnector:
         "no vision",
         "seed support depends on the target",
     ]
+    target_field: ClassVar[str] = "base_url"
+    required_capabilities: ClassVar[frozenset[str]] = frozenset({"chat"})
 
     # ------------------------------------------------------------------ transport
 

@@ -15,6 +15,7 @@ dependencies = [
   "httpx>=0.29",
   "cryptography>=43",
   "idna>=3.7",
+  "prometheus-client>=0.20",
 ]
 
 [project.optional-dependencies]
@@ -29,6 +30,7 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["compose: needs a running Compose stack (GOJETA_COMPOSE_TEST=1)"]
 
 [tool.ruff]
 line-length = 100

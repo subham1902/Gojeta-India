@@ -110,6 +110,8 @@ class ConnectorTypeInfo(_Model):
     limitations: list[str]
     required_permissions: list[str]
     config_schema: dict[str, Any]
+    target_field: str
+    required_capabilities: list[str]
 
 
 # ------------------------------------------------------------------ errors
@@ -345,6 +347,10 @@ class AssuranceConnector(Protocol):
     config_model: ClassVar[type[BaseModel]]
     required_permissions: ClassVar[list[str]]
     limitations: ClassVar[list[str]]
+    # The config field holding the target URL that an authorisation must cover (M4).
+    target_field: ClassVar[str]
+    # Capabilities `discover_capabilities` must report for validation to activate (M4).
+    required_capabilities: ClassVar[frozenset[str]]
 
     async def validate_connection(self, ctx: ConnectorContext) -> ValidationResult: ...
 
