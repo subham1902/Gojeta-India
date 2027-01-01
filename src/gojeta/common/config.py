@@ -48,6 +48,8 @@ class Settings(BaseSettings):
         default=None, validation_alias="GOJETA_WORKER_JOB_PRIVATE_KEY"
     )
     metrics_token: SecretStr | None = Field(default=None, validation_alias="GOJETA_METRICS_TOKEN")
+    metrics_port: int = Field(default=9100, ge=1, le=65535, validation_alias="GOJETA_METRICS_PORT")
+    metrics_bind: str = Field(default="127.0.0.1", validation_alias="GOJETA_METRICS_BIND")
 
 
 class WorkerSettings(BaseSettings):
@@ -62,6 +64,12 @@ class WorkerSettings(BaseSettings):
     job_verify_keys: SecretStr = Field(validation_alias="GOJETA_JOB_VERIFY_KEYS")
     worker_job_private_key: SecretStr = Field(validation_alias="GOJETA_WORKER_JOB_PRIVATE_KEY")
     metrics_port: int = Field(default=9100, ge=1, le=65535, validation_alias="GOJETA_METRICS_PORT")
+    metrics_bind: str = Field(
+        default="127.0.0.1",
+        validation_alias="GOJETA_METRICS_BIND",
+        description="Address or host name (resolved once) for the metrics server; in Compose, "
+        "the worker's alias on the internal queue network.",
+    )
     env: Literal["dev", "test", "live"] = Field(default="dev", validation_alias="GOJETA_ENV")
 
 

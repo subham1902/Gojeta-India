@@ -485,8 +485,15 @@ def main() -> None:  # pragma: no cover - process entry point
 
     logging.basicConfig(level=logging.INFO)
     settings = get_settings()
+    from gojeta.common import metrics
+
     queue = RedisStreamsQueue.from_url(settings.redis_url)
-    ResultIngestor(queue).run_forever()
+    ingestor = ResultIngestor(queue)
+    metrics.REGISTRY.register(
+        metrics.EventCounterCollector("ingestor", ingestor.metrics, results=True)
+    )
+    metrics.serve(settings.metrics_port, settings.metrics_bind)
+    ingestor.run_forever()
 
 
 if __name__ == "__main__":  # pragma: no cover

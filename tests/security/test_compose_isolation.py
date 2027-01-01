@@ -115,6 +115,18 @@ _PROBE = textwrap.dedent(
         except Exception as e:
             return type(e).__name__
     out["metadata_safe_http"] = asyncio.run(metadata())
+
+    # The metrics server listens only on the worker's internal `queue` address.
+    queue_ip = socket.gethostbyname("worker-queue")
+    other_ips = set()
+    with open("/proc/net/fib_trie") as f:
+        lines = f.read().splitlines()
+    for i, line in enumerate(lines):
+        if "/32 host LOCAL" in line and i > 0:
+            other_ips.add(lines[i - 1].split()[-1])
+    other_ips.discard(queue_ip)
+    out["metrics_on_queue"] = connects(queue_ip, 9100)
+    out["metrics_elsewhere"] = {ip: connects(ip, 9100) for ip in sorted(other_ips)}
     print(json.dumps(out))
     """
 )
@@ -176,6 +188,13 @@ def test_worker_reaches_redis_only_with_its_own_grants() -> None:
 
 def test_safe_http_refuses_metadata_ip() -> None:
     assert probe()["metadata_safe_http"] == "TargetNotAllowedError"
+
+
+def test_worker_metrics_listen_only_on_the_queue_network() -> None:
+    p = probe()
+    assert p["metrics_on_queue"] is True
+    assert p["metrics_elsewhere"], "expected loopback and the egress address to be probed"
+    assert not any(p["metrics_elsewhere"].values()), p["metrics_elsewhere"]
 
 
 _CONTROL_PROBE = textwrap.dedent(

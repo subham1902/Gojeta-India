@@ -610,16 +610,16 @@ An opus review of this plan (19 Dec 2026) found 6 Critical and 16 Important issu
   - It is excluded from OpenAPI (`include_in_schema=False`) and from the request-ID and audit middleware's audit path.
 - **Grafana dashboard `gojeta-overview`** has panels for: request rate by route, p95 latency, the 5xx ratio, jobs by outcome, queue depth, and dead letters.
 
-- [ ] **Step 1: Write failing tests:**
+- [x] **Step 1: Write failing tests:**
   - `test_metrics_disabled_without_token` (404)
   - `test_metrics_requires_bearer`
   - `test_request_metrics_use_route_template`
   - `test_metrics_labels_are_bounded_and_tenant_free`: after creating connectors in two orgs, no sample label value matches `^(org|con|aut|job|prj|sec)_` or contains `://` or the planted secret
   - `test_worker_job_metrics_increment`
-- [ ] **Step 2: Run.** Expected: FAIL.
-- [ ] **Step 3: Implement.** The Grafana JSON is provisioned from files, with no hand-edited UI state.
-- [ ] **Step 4: Run** the tests and the gates. Run `docker compose --profile observability config` to check it validates. Expected: PASS.
-- [ ] **Step 5: Commit** `M4.9: prometheus metrics and local dashboards`
+- [x] **Step 2: Run.** Expected: FAIL.
+- [x] **Step 3: Implement.** The Grafana JSON is provisioned from files, with no hand-edited UI state.
+- [x] **Step 4: Run** the tests and the gates. Run `docker compose --profile observability config` to check it validates. Expected: PASS.
+- [x] **Step 5: Commit** `M4.9: prometheus metrics and local dashboards`
 
 ---
 
@@ -688,13 +688,18 @@ An opus review of this plan (19 Dec 2026) found 6 Critical and 16 Important issu
   - `get_system_metadata` reports provider `anthropic` and the resolved model ID. Shared HTTP helpers moved to `connectors/llm/_common.py` (no behaviour change for the OpenAI connector).
   - The live probe records responses through a `SafeHttpClient` subclass so it can report the wire facts the connector maps away; it is tested offline against the fake target. It has **not** been run against the real API: that needs the owner's go-ahead, and this session's egress goes through a proxy that `SafeHttpClient` (no env proxies) does not use.
   - Generation through a real model (tokens, `stop_reason`) is not live-tested; only the fake target built from the documented schema covers it.
+- Task 9 (implementation notes):
+  - The ingestor's and scheduler's existing in-process counters are exported by a collector as `service_events_total{service,event}`; the ingestor's drop events also become `results_dropped_total{reason}`. Their processes, like the worker, serve metrics on port 9100 bound to `GOJETA_METRICS_BIND` (a host name resolved once; in Compose the `<service>-queue` alias on the internal network).
+  - `jobs_processed_total` counts dead letters as `rejected`; an unverified job has no trustworthy type, so it is labelled `unknown`.
+  - Grafana has no `:?` interpolation for its password (Compose interpolates every service even when the profile is off); instead its entrypoint refuses to start when the password is empty.
+  - Prometheus and Grafana images are pinned (`prom/prometheus:v3.5.0`, `grafana/grafana:12.1.0`). CI checks `docker compose --profile observability config -q`; the Compose isolation test now also proves the worker's metrics port is closed on loopback and on the egress address.
 - `test.execute` jobs are defined in the protocol, but the worker answers them `unsupported_job_type` until M6.
 
 ## Exit checklist (ROADMAP M4)
 - [x] Register, validate, activate and revoke work end to end through a real worker (Task 6 tests, Task 5 process test)
 - [x] Job tampering, expiry, replay, unknown key and revoked authorisation are rejected (`tests/security/test_job_protocol.py`, Task 6)
 - [x] The worker cannot reach Postgres (by name, gateway or host), cannot run privileged Redis commands, and is refused the metadata IP by SafeHttpClient; it runs non-root with a read-only filesystem (`test_compose_isolation.py` in CI). Raw-socket metadata blocking is documented as a deployment control.
-- [ ] No secret appears in API responses, logs, job results, dead letters or metrics (planted-secret tests in Tasks 4, 5 and 9)
+- [x] No secret appears in API responses, logs, job results, dead letters or metrics (planted-secret tests in Tasks 4, 5 and 9; `test_metrics_labels_are_bounded_and_tenant_free`)
 - [ ] An Anthropic connector passes the contract suite, and the keyless live probe exists, is excluded from CI and, where the owner allows it, has been run with its real output in the PR (Task 8: contract suite and exclusion done, `tests/contract`, `tests/unit/test_live_smoke.py`; live run waits for the owner)
 - [ ] Alembic up, down and up with head 0007; OpenAPI regenerated
 - [ ] All quality gates pass in CI, and the PR lists each criterion with its proof
