@@ -18,16 +18,18 @@ Every service user also has `+ping +client|setinfo +client|setname` and no chann
 
 | User | Root keys and commands | Selectors |
 |---|---|---|
-| `worker` | `~jobs:* ~results`: `XGROUP CREATE`, `XADD`, `XAUTOCLAIM`, `XREADGROUP`, `XACK`, `XDEL`, `XPENDING`, `XLEN`; `MULTI`/`EXEC`/`DISCARD` | `(~nonce:* ~grant:* SET GET)`, `(~limits:* GET INCR INCRBY DECR EXPIRE EVAL)`, `(%R~killswitch:* %R~revoked:* GET MGET)` (read-only) |
-| `ingestor` | `~jobs:* ~results`: `XGROUP CREATE`, `XAUTOCLAIM`, `XREADGROUP`, `XACK`, `XDEL`, `XPENDING`, `XLEN`; `MULTI`/`EXEC`/`DISCARD` | none |
-| `api` | `~jobs:* ~results`: `XADD`, `XGROUP CREATE`, `XLEN` | `(~killswitch:* ~revoked:* SET)`, `(~killswitch:connector:* GET DEL EVAL)` for the dispatcher's clear-suspend script |
-| `scheduler` | `~jobs:* ~results`: `XADD`, `XGROUP CREATE`, `XLEN` | none: no kill-switch or revocation access |
+| `worker` | `~jobs:* ~results`: `XGROUP CREATE`, `XAUTOCLAIM`, `XREADGROUP`, `XACK`, `XDEL`, `XPENDING`, `XLEN`; `MULTI`/`EXEC`/`DISCARD` | `(~results ~jobs:dead XADD)`, `(~nonce:* ~grant:* SET GET)`, `(~limits:* GET INCR INCRBY DECR EXPIRE EVAL)`, `(%R~killswitch:* %R~revoked:* GET MGET)` (read-only) |
+| `ingestor` | `~results`: `XGROUP CREATE`, `XAUTOCLAIM`, `XREADGROUP`, `XACK`, `XDEL`, `XPENDING`, `XLEN`; `MULTI`/`EXEC`/`DISCARD` | `(~jobs:* XGROUP CREATE)`: on job streams only the group creation of `_ensure_groups` |
+| `api` | `~jobs:* ~results`: `XGROUP CREATE`, `XLEN` | `(~jobs:connector.validate ~jobs:connector.health ~jobs:test.execute ~jobs:compose-probe XADD)`, `(~killswitch:* ~revoked:* SET)`, `(~killswitch:connector:* GET DEL EVAL)` for the dispatcher's clear-suspend script |
+| `scheduler` | `~jobs:* ~results`: `XGROUP CREATE`, `XLEN` | `(~jobs:connector.health ~jobs:compose-probe XADD)`; no kill-switch or revocation access |
 | `admin` | `~* &* +@all` | host tooling and tests only, never a service |
 
 Consequences, each asserted by `tests/security/test_compose_isolation.py`:
 - No service can `SET`, `EXPIRE`, `INCR`, `DEL` or `XTRIM` a stream key (`jobs:*`, `results`), directly or from Lua.
+- `XADD` is granted only on the streams each service writes in code: api on the job-type streams, scheduler on `jobs:connector.health`, worker on `results` and `jobs:dead`. So `XADD … MAXLEN 0`/`MINID` cannot empty `results` or `jobs:dead` from the api or scheduler, nor a job stream from the worker. `jobs:compose-probe` is the isolation self-test stream; no code reads it.
+- The ingestor cannot read, ack, delete or inspect job-stream entries; it can only create its groups there.
 - The worker has no `DEL` at all and cannot write `killswitch:*` or `revoked:*`; it can `SET`/`INCR` only `nonce:*`, `grant:*` and `limits:*`.
-- The api can delete only `killswitch:connector:*` keys (the compare-and-delete script clears a `suspended` marker) and can never delete a revocation marker.
+- The api can delete only `killswitch:connector:*` keys and can never delete a revocation marker. Code deletes one only through the compare-and-delete script (a `suspended` marker), but the grant itself is not value-conditional: ACLs cannot confine `DEL` to a script, so a compromised api could also clear a connector marker whose value is `revoked`. The api already has database access, so this adds little.
 - The api and scheduler send no pipelines, so they have no `MULTI`/`EXEC`.
 
 ## Deployment requirements (not asserted in CI)
@@ -42,5 +44,5 @@ Consequences, each asserted by `tests/security/test_compose_isolation.py`:
 
 ## Known residual risks
 - A compromised worker can post forged results for jobs it has seen, and can delete entries from `jobs:*` and `results` (it needs `XDEL` to drop envelopes after use; ACL key patterns cannot tell its own stream from `results`). The ingestor validates every result against the job row (G-ADR-024 item 6).
-- `XADD` accepts `MAXLEN`/`MINID`, so any user with `XADD` on a stream can trim it (the worker on `jobs:dead` and `results`, the api and scheduler on `jobs:*`). ACLs cannot forbid a command option; the code never sends one.
+- `XADD` accepts `MAXLEN`/`MINID`, and Redis ACLs cannot restrict command arguments (only commands, first-argument subcommands and keys). A user can therefore still empty the streams it legitimately writes: the worker `results` and `jobs:dead`, the api the job-type streams, the scheduler `jobs:connector.health`. Key scoping removes every other trim path (asserted in CI). The code never sends a trim option.
 - The worker's `EVAL` grant allows CPU-heavy Lua; Redis `busy-reply-threshold` and memory limits bound it.

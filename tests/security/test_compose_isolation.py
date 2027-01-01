@@ -10,6 +10,12 @@ Skipped unless GOJETA_COMPOSE_TEST=1. Start the stack first:
 Every probe runs *inside* a service container (`docker compose exec`, or a one-off
 `docker compose run` for the ingestor), as that service's user and Redis ACL user. A service
 that is not running skips its tests locally and fails them in CI (GITHUB_ACTIONS).
+
+Artefacts: each run leaves one `jobs:dead` entry (reason `compose_probe`, probe IDs), the
+`jobs:compose-probe` stream, a `compose-probe` group on `results` and TTL'd `limits:ath:probe*`
+counters. No service user can delete them (by design); CI tears the stack down with `down -v`.
+In a long-lived local stack they show in `queue_depth{stream="jobs:dead"}`; clear them with the
+admin user if needed.
 Raw-socket reachability of the metadata IP is a deployment control (a DOCKER-USER firewall rule,
 docs/operations/worker-isolation.md), so it is checked here only at the SafeHttpClient layer.
 """
@@ -275,7 +281,21 @@ _PATHS_PROBE = textwrap.dedent(
         out["clear_suspend"] = attempt(lambda: r.eval(_CLEAR_SUSPEND, 1, key))
         out["set_revoked"] = attempt(lambda: r.set(f"revoked:ath:probe{run}", "1", ex=5))
         out["set_nonce"] = attempt(lambda: r.set(f"nonce:probe{run}", "1", ex=5))
-        out["denied"] = denials(common_denials)
+        # XADD with MAXLEN/MINID empties a stream: only the job streams a user writes may be
+        # XADDed to, never results or jobs:dead.
+        trims = {
+            "xadd_trim_results": lambda: r.xadd("results", {"x": "1"}, maxlen=0),
+            "xadd_trim_dead": lambda: r.xadd("jobs:dead", {"x": "1"}, maxlen=0),
+            "xadd_minid_results": lambda: r.xadd("results", {"x": "1"}, minid="9999999999999"),
+        }
+        if sys.argv[3:] == ["scheduler"]:  # the scheduler writes only connector.health jobs
+            trims["xadd_trim_validate"] = lambda: r.xadd(
+                "jobs:connector.validate", {"x": "1"}, maxlen=0
+            )
+            trims["xadd_trim_test_execute"] = lambda: r.xadd(
+                "jobs:test.execute", {"x": "1"}, maxlen=0
+            )
+        out["denied"] = denials({**common_denials, **trims})
     elif role == "worker":
         wanted = set(sys.argv[3].split(","))
         jobs = {}
@@ -330,6 +350,12 @@ _PATHS_PROBE = textwrap.dedent(
             "expire_results": lambda: r.expire("results", 0),
             "incr_results": lambda: r.incr("results"),
             "set_dead_stream": lambda: r.set("jobs:dead", "x"),
+            # The worker XADDs only to results and jobs:dead.
+            "xadd_trim_validate": lambda: r.xadd("jobs:connector.validate", {"x": "1"}, maxlen=0),
+            "xadd_trim_health": lambda: r.xadd("jobs:connector.health", {"x": "1"}, maxlen=0),
+            "xadd_minid_test_execute": lambda: r.xadd(
+                "jobs:test.execute", {"x": "1"}, minid="9999999999999"
+            ),
         })
         out["denied"].pop("del_nonce")  # checked below with a key the worker set
         out["denied"]["del_nonce"] = attempt(lambda: r.delete(f"nonce:probe{run}"))
@@ -358,6 +384,18 @@ _PATHS_PROBE = textwrap.dedent(
             **common_denials,
             "xadd_results": lambda: r.xadd("results", {"x": "1"}),
             "set_killswitch": lambda: r.set("killswitch:global", "0"),
+            # On job streams the ingestor may only create its groups (_ensure_groups).
+            "xadd_jobs": lambda: r.xadd("jobs:connector.validate", {"x": "1"}, maxlen=0),
+            "xdel_jobs": lambda: r.xdel("jobs:connector.validate", "0-1"),
+            "xack_jobs": lambda: r.xack("jobs:connector.validate", "workers", "0-1"),
+            "xpending_jobs": lambda: r.xpending("jobs:connector.validate", "workers"),
+            "xautoclaim_jobs": lambda: r.xautoclaim(
+                "jobs:connector.validate", "workers", "probe", 0, "0-0", count=1
+            ),
+            "xreadgroup_jobs": lambda: r.xreadgroup(
+                "workers", "probe", {"jobs:connector.validate": ">"}, count=1
+            ),
+            "xlen_jobs": lambda: r.xlen("jobs:connector.validate"),
         })
     print(json.dumps(out))
     """
@@ -470,7 +508,7 @@ def test_api_redis_user_has_only_control_plane_grants() -> None:
 
 
 def test_scheduler_redis_user_cannot_touch_switches_or_revocation_markers() -> None:
-    r = _exec("scheduler", "control", uuid.uuid4().hex[:12])
+    r = _exec("scheduler", "control", uuid.uuid4().hex[:12], "scheduler")
     assert (r["set_killswitch"], r["clear_suspend"], r["set_revoked"], r["set_nonce"]) == (
         "noperm",
         "noperm",
