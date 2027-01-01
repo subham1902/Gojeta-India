@@ -14,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
+from fixtures.targets.fake_anthropic import make_app as make_anthropic_app
 from fixtures.targets.fake_openai import make_app
 from planted import PLANTED, assert_not_leaked
 from pydantic import BaseModel, ValidationError
@@ -41,6 +42,7 @@ from gojeta.connectors.base.contract import (
     TestResponse,
     ValidationResult,
 )
+from gojeta.connectors.llm.anthropic_messages import AnthropicMessagesConfig
 from gojeta.connectors.llm.openai_compatible import OpenAICompatibleConfig
 
 SEMVER = re.compile(r"^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$")
@@ -54,6 +56,7 @@ class ContractHarness:
     make_config: Callable[[str], BaseModel]  # base_url -> valid config
     make_app: Callable[[str, str], Starlette]  # (behaviour, api_key) -> fake target
     blocked_base_url: str  # a base URL the egress policy must refuse
+    base_path: str = ""  # path appended to the host to form the configured base URL
 
 
 HARNESSES: dict[str, ContractHarness] = {
@@ -62,6 +65,13 @@ HARNESSES: dict[str, ContractHarness] = {
         make_config=lambda url: OpenAICompatibleConfig(base_url=url, model="fake-model"),
         make_app=lambda behaviour, key: make_app(behaviour, api_key=key),
         blocked_base_url="https://169.254.169.254/v1",
+        base_path="/v1",
+    ),
+    "llm.anthropic_messages": ContractHarness(
+        host="fake-anthropic.test",
+        make_config=lambda url: AnthropicMessagesConfig(base_url=url, model="fake-claude"),
+        make_app=lambda behaviour, key: make_anthropic_app(behaviour, api_key=key),
+        blocked_base_url="https://169.254.169.254",
     ),
 }
 
@@ -95,7 +105,7 @@ class Rig:
         self.h = harness_for(connector_type)
         self.cls: type[AssuranceConnector] = registry.get(connector_type)
         self.app = self.h.make_app(behaviour, PLANTED)
-        self.base_url = f"https://{self.h.host}/v1"
+        self.base_url = f"https://{self.h.host}{self.h.base_path}"
 
     def ctx(
         self,
