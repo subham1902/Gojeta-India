@@ -43,6 +43,7 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 from pydantic import ValidationError
 
 import gojeta.connectors  # noqa: F401  - registers the built-in connector types
+from gojeta.common import metrics
 from gojeta.common.config import WorkerSettings
 from gojeta.common.jobs.grants import load_x25519_private_key, open_credential
 from gojeta.common.jobs.protocol import (
@@ -293,6 +294,7 @@ class Worker:
             if r.reason in UNVERIFIABLE:
                 await asyncio.to_thread(self._queue.dead_letter, claimed, r.reason)
                 self._log("-", "-", f"dead_lettered:{r.reason}", entry_id=claimed.entry_id)
+                metrics.record_job("unknown", "rejected", None)  # unverified: no job type
                 return None
             # Only "expired" is raised after the signature verified: the envelope is genuine.
             envelope = JobEnvelope.model_validate_json(b64url_decode(claimed.signed.envelope_b64))
@@ -327,6 +329,7 @@ class Worker:
                     self._queue.dead_letter, trusted, stop.dead_reason, untrusted=False
                 )
                 self._log(envelope.job_id, envelope.job_type, f"dead_lettered:{stop.dead_reason}")
+                metrics.record_job(envelope.job_type, "rejected", self._elapsed(started))
                 return None
             assert stop.outcome is not None
             outcome = stop.outcome
@@ -372,7 +375,11 @@ class Worker:
         if ack:
             await asyncio.to_thread(self._queue.ack, claimed)
         self._log(envelope.job_id, envelope.job_type, outcome.error_code or outcome.status)
+        metrics.record_job(envelope.job_type, outcome.status, self._elapsed(started))
         return result
+
+    def _elapsed(self, started: datetime) -> float:
+        return (self._clock() - started).total_seconds()
 
     def _log(self, job_id: str, job_type: str, outcome: str, entry_id: str | None = None) -> None:
         extra = {"job_id": job_id, "job_type": job_type, "outcome": outcome}
@@ -585,7 +592,9 @@ def run(http_factory: Callable[[], SafeHttpClient] = _default_http) -> None:
     handler = logging.StreamHandler(sys.stderr)
     handler.setFormatter(_ExtrasFormatter())
     logging.basicConfig(level=logging.INFO, handlers=[handler])
-    worker = build_worker(WorkerSettings(), http_factory=http_factory)  # type: ignore[call-arg]
+    settings = WorkerSettings()  # type: ignore[call-arg]
+    worker = build_worker(settings, http_factory=http_factory)
+    metrics.serve(settings.metrics_port, settings.metrics_bind)
 
     async def main() -> None:
         loop = asyncio.get_running_loop()

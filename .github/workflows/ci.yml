@@ -63,6 +63,8 @@ jobs:
           rand() { python -c 'import secrets; print(secrets.token_urlsafe(24))'; }
           for n in ADMIN API SCHEDULER INGESTOR WORKER; do echo "REDIS_${n}_PASSWORD=$(rand)" >> .env; done
           echo "GOJETA_SECRET_KEK=$(python -c 'import base64,os; print(base64.urlsafe_b64encode(os.urandom(32)).decode())')" >> .env
+      - name: Observability profile config validates
+        run: docker compose --profile observability config -q
       - run: docker compose build worker
       - run: docker compose up -d --wait postgres redis worker api scheduler
       - name: Worker isolation (runs inside the containers)

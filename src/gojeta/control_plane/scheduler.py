@@ -190,7 +190,12 @@ def main() -> None:  # pragma: no cover - process entry point
         store=LocalEncryptedSecretStore.from_settings(settings),
         redis_client=client,
     )
-    HealthScheduler(dispatcher).run_forever()
+    from gojeta.common import metrics
+
+    scheduler = HealthScheduler(dispatcher)
+    metrics.REGISTRY.register(metrics.EventCounterCollector("scheduler", scheduler.metrics))
+    metrics.serve(settings.metrics_port, settings.metrics_bind)
+    scheduler.run_forever()
 
 
 if __name__ == "__main__":  # pragma: no cover
