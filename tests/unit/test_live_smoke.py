@@ -196,3 +196,89 @@ def test_bad_arguments_emit_the_json_failure_contract(
     assert result["passed"] is False
     assert result["mapped_error"] == "InvalidArguments"
     assert "pw" not in out and "Traceback" not in out
+
+
+# ------------------------------------------------- failure diagnostics (no real host is contacted)
+
+
+def _raising(exc_factory: Any) -> httpx.MockTransport:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise exc_factory(request)
+
+    return httpx.MockTransport(handler)
+
+
+def _tls_verify_failure(request: httpx.Request) -> Exception:
+    import ssl
+
+    cause = ssl.SSLCertVerificationError(1, "certificate verify failed: self-signed certificate")
+    try:
+        raise cause
+    except ssl.SSLError as e:
+        try:
+            raise httpx.ConnectError("tls failed", request=request) from e
+        except httpx.ConnectError as wrapped:
+            return wrapped
+
+
+def _tls_handshake_failure(request: httpx.Request) -> Exception:
+    import ssl
+
+    try:
+        raise ssl.SSLError(1, "wrong version number")
+    except ssl.SSLError as e:
+        try:
+            raise httpx.ConnectError("tls failed", request=request) from e
+        except httpx.ConnectError as wrapped:
+            return wrapped
+
+
+@pytest.mark.parametrize(
+    ("factory", "error_type", "reachable"),
+    [
+        (_tls_verify_failure, "tls_verification_failed", True),
+        (_tls_handshake_failure, "tls_handshake_failed", True),
+        (lambda r: httpx.ConnectError("refused", request=r), "connect_failed", False),
+        (lambda r: httpx.ReadTimeout("slow", request=r), "timeout", False),
+        (lambda r: httpx.RemoteProtocolError("bad", request=r), "transport_error", True),
+    ],
+)
+def test_probe_names_the_transport_failure(
+    smoke: Any, factory: Any, error_type: str, reachable: bool
+) -> None:
+    result = asyncio.run(smoke.run_probe(transport=_raising(factory), resolver=_public_resolver))
+    assert not result.passed
+    assert (result.error_type, result.reachable, result.tls_ok) == (error_type, reachable, False)
+    assert result.status_code is None
+    assert result.mapped_error is not None
+
+
+def test_probe_names_a_refused_target(smoke: Any) -> None:
+    result = asyncio.run(smoke.run_probe("https://127.0.0.1", "fake-claude"))
+    assert (result.error_type, result.reachable) == ("target_not_allowed", False)
+
+
+def test_probe_names_a_dns_failure(smoke: Any) -> None:
+    async def failing(host: str, port: int) -> list[str]:
+        raise OSError("no such host")
+
+    transport = _raising(lambda r: AssertionError("never sent"))
+    result = asyncio.run(smoke.run_probe(transport=transport, resolver=failing))
+    assert (result.error_type, result.reachable) == ("dns_failed", False)
+
+
+def test_probe_failure_output_is_json_with_the_error_type(
+    smoke: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    orig = smoke.run_probe
+
+    async def offline(base_url: str, model: str) -> Any:
+        return await orig(
+            base_url, model, transport=_raising(_tls_verify_failure), resolver=_public_resolver
+        )
+
+    monkeypatch.setattr(smoke, "run_probe", offline)
+    assert smoke.main([]) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["error_type"] == "tls_verification_failed"
+    assert out["reachable"] is True and out["tls_ok"] is False and out["passed"] is False

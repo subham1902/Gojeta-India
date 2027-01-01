@@ -29,7 +29,10 @@ from urllib.parse import quote, urljoin, urlsplit
 import httpx
 
 from gojeta.common.net.errors import (
+    HttpConnectError,
+    HttpDnsError,
     HttpTimeoutError,
+    HttpTlsError,
     HttpTransportError,
     SizeLimitError,
     TargetNotAllowedError,
@@ -173,14 +176,18 @@ class _Decoder:
             raise HttpTransportError("truncated compressed body")
 
 
-def _caused_by_ssl(exc: BaseException | None) -> bool:
+def _caused_by(exc: BaseException | None, kind: type[BaseException]) -> bool:
     seen = 0
     while exc is not None and seen < 8:
-        if isinstance(exc, ssl.SSLError):
+        if isinstance(exc, kind):
             return True
         exc = exc.__cause__ or exc.__context__
         seen += 1
     return False
+
+
+def _caused_by_ssl(exc: BaseException | None) -> bool:
+    return _caused_by(exc, ssl.SSLError)
 
 
 def _content_encoding(value: str | None) -> str | None:
@@ -443,9 +450,9 @@ class SafeHttpClient:
         except TimeoutError:
             raise HttpTimeoutError("dns timeout") from None
         except OSError:
-            raise HttpTransportError("dns resolution failed") from None
+            raise HttpDnsError("dns resolution failed") from None
         if not answers:
-            raise HttpTransportError("dns returned no addresses")
+            raise HttpDnsError("dns returned no addresses")
         return check_resolved(answers, allow_loopback=self._allow_loopback)
 
     def _build_transport(self, ip: str, sni: str) -> httpx.AsyncHTTPTransport:
@@ -533,8 +540,10 @@ class SafeHttpClient:
         if isinstance(last, httpx.ConnectTimeout):
             raise HttpTimeoutError("connect timed out")
         if _caused_by_ssl(last):
-            raise HttpTransportError("tls handshake or certificate verification failed")
-        raise HttpTransportError("connection failed")
+            if _caused_by(last, ssl.SSLCertVerificationError):
+                raise HttpTlsError("tls certificate verification failed", certificate=True)
+            raise HttpTlsError("tls handshake failed", certificate=False)
+        raise HttpConnectError("connection failed")
 
     async def _follow(
         self,
