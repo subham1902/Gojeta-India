@@ -666,7 +666,7 @@ An opus review of this plan (19 Dec 2026) found 6 Critical and 16 Important issu
   - Counter charging is synchronous with a 2 s Redis socket timeout (`socket_timeout` and `socket_connect_timeout`), not via `asyncio.to_thread`, because the `LimitGuard` contract hook is sync. A stalled Redis becomes a `RedisError` and the job fails with `worker_error`.
   - `with_url_guard` composes: a derived client runs the previous guard, then the new one, so it can only narrow scope.
 - Task 6 (implementation notes):
-  - The expiry sweep enumerates expired jobs through `ingestor_list_expired_jobs()` (migration 0007, IDs only), a third RLS bypass the plan did not name. Owner review requested.
+  - The expiry sweep enumerates expired jobs through `ingestor_list_expired_jobs()` (migration 0007, IDs only), a third RLS bypass the plan did not name. Accepted by the owner on 1 Jan 2027.
   - The ingestor locks the job row with `SELECT … FOR UPDATE` and finishes it with one `UPDATE` in the same transaction (same atomicity as `UPDATE … RETURNING`, but it can drop invalid results without touching the row).
   - A result with a bad shape, a mismatched `job_type`/`job_id`, or an org that cannot see the job is acked and dropped (metrics `invalid_result`, `unknown_job`); the job stays `issued` and the expiry sweep ends it.
   - A validate result is also discarded as `superseded` when a newer validate job exists for the connector (suspend then re-validate while the first job is in flight). The sweep skips superseded jobs for the same reason.
@@ -700,6 +700,6 @@ An opus review of this plan (19 Dec 2026) found 6 Critical and 16 Important issu
 - [x] Job tampering, expiry, replay, unknown key and revoked authorisation are rejected (`tests/security/test_job_protocol.py`, Task 6)
 - [x] The worker cannot reach Postgres (by name, gateway or host), cannot run privileged Redis commands, and is refused the metadata IP by SafeHttpClient; it runs non-root with a read-only filesystem (`test_compose_isolation.py` in CI). Raw-socket metadata blocking is documented as a deployment control.
 - [x] No secret appears in API responses, logs, job results, dead letters or metrics (planted-secret tests in Tasks 4, 5 and 9; `test_metrics_labels_are_bounded_and_tenant_free`)
-- [ ] An Anthropic connector passes the contract suite, and the keyless live probe exists, is excluded from CI and, where the owner allows it, has been run with its real output in the PR (Task 8: contract suite and exclusion done, `tests/contract`, `tests/unit/test_live_smoke.py`; live run waits for the owner)
+- [ ] An Anthropic connector passes the contract suite, and the keyless live probe exists, is excluded from CI and, where the owner allows it, has been run with its real output in the PR (Task 8: contract suite and exclusion done, `tests/contract`, `tests/unit/test_live_smoke.py`; owner allowed the run on 1 Jan 2027; from the cloud sandbox it fails closed because that egress re-signs TLS, so it still needs one run from a machine with direct egress)
 - [x] Alembic up, down and up with head 0007; OpenAPI regenerated (unchanged since task 4: `/metrics` is excluded from the schema; `tests/contract/test_openapi_snapshot.py` passes)
 - [ ] All quality gates pass in CI, and the PR lists each criterion with its proof
