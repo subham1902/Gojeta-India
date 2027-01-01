@@ -21,7 +21,7 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U gojeta" --health-interval 5s --health-timeout 3s --health-retries 10
       redis:
-        image: redis:7
+        image: redis:7.4
         ports: ["6379:6379"]
     env:
       DATABASE_ADMIN_URL: postgresql+psycopg://gojeta:ci-only@localhost:5432/gojeta
@@ -66,7 +66,13 @@ jobs:
       - name: Observability profile config validates
         run: docker compose --profile observability config -q
       - run: docker compose build worker
-      - run: docker compose up -d --wait postgres redis worker api scheduler
+      - run: docker compose up -d --wait postgres redis
+      - name: Database roles and migrations (api, scheduler and ingestor need them)
+        run: |
+          set -a; . ./.env; set +a
+          python -m gojeta.cli db-bootstrap
+          alembic upgrade head
+      - run: docker compose up -d --wait worker api scheduler ingestor
       - name: Worker isolation (runs inside the containers)
         run: GOJETA_COMPOSE_TEST=1 pytest -m compose tests/security/test_compose_isolation.py
       - name: Service logs on failure
