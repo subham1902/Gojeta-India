@@ -94,13 +94,19 @@ class RedisStreamsQueue:
 
     @classmethod
     def from_url(
-        cls, url: str, *, idle_ms: int = 300_000, max_deliveries: int = 3
+        cls,
+        url: str,
+        *,
+        idle_ms: int = 300_000,
+        max_deliveries: int = 3,
+        socket_timeout_s: float = SOCKET_TIMEOUT_S,
+        connect_timeout_s: float = 5,
     ) -> "RedisStreamsQueue":
         client: redis.Redis = redis.Redis.from_url(
             url,
             decode_responses=True,
-            socket_timeout=SOCKET_TIMEOUT_S,
-            socket_connect_timeout=5,
+            socket_timeout=socket_timeout_s,
+            socket_connect_timeout=connect_timeout_s,
         )
         return cls(client, idle_ms=idle_ms, max_deliveries=max_deliveries)
 
@@ -330,7 +336,7 @@ class RedisStreamsQueue:
 
     # -- metrics ----------------------------------------------------------------------------
     def queue_depths(self) -> dict[str, int]:
-        self._ensure_groups()
+        """XLEN only (a missing stream is 0): a metrics scrape creates no groups or streams."""
         names = [_job_stream(t) for t in JOB_TYPES] + [DEAD_STREAM, RESULTS_STREAM]
         return {n: int(self._r.xlen(n)) for n in names}
 

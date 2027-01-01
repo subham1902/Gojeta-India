@@ -22,9 +22,16 @@ STREAMS = [f"jobs:{t}" for t in JOB_TYPES] + [DEAD_STREAM, RESULTS_STREAM]
 _collector_registered = False
 
 
+# Well under Prometheus' default 10 s scrape timeout: a Redis stall drops queue_depth, not the
+# whole API target. Only XLEN is sent (no group creation per scrape).
+SCRAPE_REDIS_TIMEOUT_S = 2.0
+
+
 @lru_cache(maxsize=4)
 def _queue_for(url: str) -> RedisStreamsQueue:
-    return RedisStreamsQueue.from_url(url)
+    return RedisStreamsQueue.from_url(
+        url, socket_timeout_s=SCRAPE_REDIS_TIMEOUT_S, connect_timeout_s=SCRAPE_REDIS_TIMEOUT_S
+    )
 
 
 def _queue_depths() -> dict[str, int]:

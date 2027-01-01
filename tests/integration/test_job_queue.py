@@ -166,10 +166,17 @@ def test_queue_depths(redis_client: redis.Redis) -> None:
 
 
 def test_groups_are_created_idempotently(redis_client: redis.Redis) -> None:
-    RedisStreamsQueue(redis_client).queue_depths()
-    RedisStreamsQueue(redis_client).queue_depths()
+    RedisStreamsQueue(redis_client).read_results("i1", block_ms=1)
+    RedisStreamsQueue(redis_client).read_results("i1", block_ms=1)
     groups = {g["name"] for g in redis_client.xinfo_groups("results")}
     assert groups == {"ingestors"}
+
+
+def test_queue_depths_creates_nothing(redis_client: redis.Redis) -> None:
+    """A metrics scrape reads lengths only: no XGROUP CREATE, no MKSTREAM."""
+    q = RedisStreamsQueue(redis_client)
+    assert set(q.queue_depths().values()) == {0}
+    assert redis_client.keys("*") == []
 
 
 def test_redis_url_credentials_accepted() -> None:

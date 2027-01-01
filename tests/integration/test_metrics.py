@@ -1,6 +1,7 @@
 """Prometheus metrics: the guarded `/metrics` endpoint, bounded tenant-free labels, worker job
 counters and the background services' event counters."""
 
+import logging
 import re
 from collections import Counter
 from collections.abc import Iterator
@@ -217,3 +218,28 @@ def test_queue_depth_collector_survives_redis_errors() -> None:
     text = generate_latest(ok).decode()
     assert value(text, "queue_depth", stream="results") == 4
     assert "evil" not in text
+
+
+def test_queue_depth_collector_logs_a_warning_on_failure(caplog: pytest.LogCaptureFixture) -> None:
+    from prometheus_client import CollectorRegistry, generate_latest
+
+    def denied() -> dict[str, int]:
+        raise redis.exceptions.NoPermissionError("NOPERM SECRET-ish detail")
+
+    registry = CollectorRegistry()
+    registry.register(metrics.QueueDepthCollector(denied, ["results"]))
+    with caplog.at_level(logging.WARNING, logger="gojeta.common.metrics"):
+        generate_latest(registry)
+    (record,) = [r for r in caplog.records if r.name == "gojeta.common.metrics"]
+    assert record.levelno == logging.WARNING
+    assert getattr(record, "error", None) == "NoPermissionError"
+    assert "SECRET-ish" not in caplog.text
+
+
+def test_scrape_queue_uses_a_short_socket_timeout() -> None:
+    from gojeta.api.routes import metrics as route
+
+    q = route._queue_for("redis://scrape-timeout-test:6379/0")  # never connects
+    kwargs = q._r.connection_pool.connection_kwargs
+    assert 0 < kwargs["socket_timeout"] <= 2
+    assert 0 < kwargs["socket_connect_timeout"] <= 2

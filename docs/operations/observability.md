@@ -17,8 +17,8 @@ M4 Task 9, G-ADR-025. Prometheus and Grafana run only under the Compose profile 
 
 ## Metrics
 - `http_requests_total{route,method,status_class}`, `http_request_duration_seconds{route,method}`: `route` is the matched route template or `unmatched`, never the raw path.
-- `jobs_processed_total{job_type,outcome}` (`completed|failed|cancelled|rejected`; rejected means dead-lettered, and an unverified job has `job_type="unknown"`), `job_duration_seconds{job_type}`.
-- `queue_depth{stream}`: read from Redis by the API at scrape time (job streams, `jobs:dead`, `results`).
+- `jobs_processed_total{job_type,outcome}` (`completed|failed|cancelled|rejected`; rejected means dead-lettered, including a job dead-lettered after too many deliveries, which is counted even if posting its result fails; an unverified job has `job_type="unknown"`), `job_duration_seconds{job_type}`.
+- `queue_depth{stream}`: read from Redis by the API at scrape time (job streams, `jobs:dead`, `results`) with `XLEN` only and a 2 s socket timeout. If Redis is slow, down or refuses the read, the samples are left out and a warning (error class only) is logged; the rest of the scrape succeeds.
 - `results_dropped_total{reason}` and `service_events_total{service,event}`: the ingestor's and scheduler's event counters. `reason="invalid_result"` includes results entries the queue could not parse at all or that were deleted before they were read (each also logged at warning with the entry id only).
 
 Label values come only from fixed sets. No ID, URL, tenant name or credential ever becomes a label (`tests/integration/test_metrics.py`).
