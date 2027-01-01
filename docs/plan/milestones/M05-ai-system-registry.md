@@ -112,7 +112,8 @@
 
   `created_by` is `ctx.actor_id`.
 
-## Open questions for the owner
+## Owner decisions (1 Jan 2027)
+The owner accepted all three recommendations below. They are binding for M5 (and items 1–2 carry into M6).
 1. **Connector edits do not bump system versions.** Because snapshots reference `connector_id` only (D3, secrets rule), changing a linked connector's `base_url` or `model` leaves the system version unchanged, so M6's `SYSTEM_CHANGED_SINCE_APPROVAL` would not fire. *Recommendation:* keep M5 as planned, and have M6 also pin each in-scope connector's `updated_at` (or a SHA-256 of its non-secret config) at approval and compare it on execute.
 2. **Component hard delete vs M6 references.** M6 `test_executions.component_id` and M7 `findings.component_id` will point at components. *Recommendation:* hard delete in M5 (D7). M6 adds those FKs `ON DELETE RESTRICT`, so deleting a component with executions becomes 409 `CONFLICT` (retire the system instead). Alternatively, if the owner prefers, add a soft-delete column in M6.
 3. **`execution_location='runner'` and `runner_id` appear in ROADMAP M5, but G-ADR-021 moves the runner to v0.2.** *Recommendation:* keep the columns and DB checks, and reject `runner` at the API until M13 (D9). The alternative is to accept and store it, then skip such components in M6 with a recorded limitation.
