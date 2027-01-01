@@ -118,6 +118,22 @@ The owner accepted all three recommendations below. They are binding for M5 (and
 2. **Component hard delete vs M6 references.** M6 `test_executions.component_id` and M7 `findings.component_id` will point at components. *Recommendation:* hard delete in M5 (D7). M6 adds those FKs `ON DELETE RESTRICT`, so deleting a component with executions becomes 409 `CONFLICT` (retire the system instead). Alternatively, if the owner prefers, add a soft-delete column in M6.
 3. **`execution_location='runner'` and `runner_id` appear in ROADMAP M5, but G-ADR-021 moves the runner to v0.2.** *Recommendation:* keep the columns and DB checks, and reject `runner` at the API until M13 (D9). The alternative is to accept and store it, then skip such components in M6 with a recorded limitation.
 
+## Pre-flight review amendments (binding; override task text where they differ)
+- **A1 (Task 1, 3):** version rows take `created_at = clock_timestamp()` written after the `ai_systems` row lock, not `DEFAULT now()`, so concurrent writes list in order.
+- **A2 (Task 2):** `check_config` walks iteratively (no recursion), rejects NaN/±inf, lone surrogates, NUL and nesting deeper than the plan's limit with 422 naming the path, before measuring size.
+- **A3 (Task 3, 4):** each task that adds or changes endpoints regenerates and commits `docs/api/openapi.json` so the drift test passes at every commit.
+- **A4 (Task 2, 3):** no-op detection compares config by canonical JSON (sorted keys, no whitespace, type-preserving), so `1`, `1.0` and `true` differ.
+- **A5 (Task 3, 4):** system PATCH checks no-op first (a no-op on a retired system returns 200 unchanged); component writes on a retired system return 409 before any other check.
+- **A6 (Task 3, 4):** a NUL or malformed ID in a path returns 404; in a query parameter or body returns 422; never 500. Tests for each.
+- **A7 (Task 3):** rename collisions and reactivation conflicts return 409 via a savepoint, with tests; the version and audit rows stay unchanged.
+- **A8 (Task 3, 4):** audit rows use `resource_type` `ai_system` / `system_component` and the object's own ID; component rows also carry `system_id` in details.
+- **A9 (Task 3, 4):** 404 bodies are identical for foreign and missing objects on the same route; components use the message "Component not found."
+- **A10 (Task 2):** the parent-matrix and snapshot-key tests use literal tables in the test file, not the code's own constants.
+- **A11 (Task 4, 5):** connector-based tests override `get_secret_store` and `get_redis` the way the connectors cross-tenant test does.
+- **A12 (Task 5):** the secret test checks the planted credential everywhere, and `base_url` only in AI-system responses, version snapshots and audit details (connector responses legitimately return it).
+- **A13 (Task 5):** Task 5 updates AGENTS.md §8 (overwrite) and STATUS; the owner decisions are closed.
+- **A14 (all):** don't copy migration 0006's `REVOKE DELETE` onto components (hard delete is allowed); set up multi-row test fixtures in one transaction; row mappers live in `versions.py`; sensitive-key matching treats `-` as `_` (record as a deviation); keep the audit redaction list separate from the config rule; the API has 10 endpoints.
+
 ## Review Focus
 1. **Two writers on one system at once.** Parallel component creates or PATCHes must produce consecutive versions with no gap, no duplicate and no 5xx. Test: `test_concurrent_component_writes_get_consecutive_versions` (Task 4).
 2. **Probing another tenant through body IDs.** A connector or parent ID from another tenant, another project or nowhere must produce byte-identical 422 bodies (request ID aside). Test: `test_unusable_connector_ids_are_indistinguishable` (Task 4).
