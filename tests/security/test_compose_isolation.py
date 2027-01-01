@@ -533,3 +533,43 @@ def test_scheduler_redis_user_cannot_touch_switches_or_revocation_markers() -> N
         "noperm",
     )
     assert r["denied"] == dict.fromkeys(r["denied"], "noperm"), r["denied"]
+
+
+# Redis holds safety state the worker enforces (kill switches, revocation markers, cumulative
+# budgets, the nonce and grant stores), so it must survive a restart (review finding I4).
+def _redis_admin(*args: str) -> str:
+    _require("redis")
+    proc = subprocess.run(
+        [
+            "docker", "compose", "exec", "-T", "redis", "sh", "-c",
+            'REDISCLI_AUTH="$REDIS_ADMIN_PASSWORD" exec redis-cli --user admin "$@"', "sh", *args,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )  # fmt: skip
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    return proc.stdout
+
+
+def test_redis_persists_safety_state_with_aof() -> None:
+    def config(name: str) -> str:
+        return _redis_admin("CONFIG", "GET", name).split()[1]
+
+    assert config("appendonly") == "yes"
+    assert config("appendfsync") == "everysec"
+    assert config("dir") == "/data"
+    cid = subprocess.run(
+        ["docker", "compose", "ps", "-q", "redis"],
+        capture_output=True, text=True, timeout=60, check=True,
+    ).stdout.strip()  # fmt: skip
+    mounts = json.loads(
+        subprocess.run(
+            ["docker", "inspect", "-f", "{{json .Mounts}}", cid],
+            capture_output=True, text=True, timeout=60, check=True,
+        ).stdout
+    )  # fmt: skip
+    data = [m for m in mounts if m["Destination"] == "/data"]
+    assert data and data[0]["Type"] == "volume", mounts
+    assert data[0]["Name"].endswith("redisdata"), data

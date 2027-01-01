@@ -1,5 +1,6 @@
 #!/bin/sh
-# Render the ACL file (SHA-256 password hashes) from environment passwords, then start Redis.
+# Render the ACL file (SHA-256 password hashes) from environment passwords, then start Redis
+# with AOF persistence.
 # Passwords must be [A-Za-z0-9_-]{16,}.
 set -eu
 umask 077
@@ -14,4 +15,8 @@ for name in ADMIN API SCHEDULER INGESTOR WORKER; do
   hash=$(printf '%s' "$value" | sha256sum | cut -d' ' -f1)
   sed -i "s/@${name}@/${hash}/" "$render"
 done
-exec redis-server --aclfile "$render" --save "" --appendonly no
+# Persistence (review finding I4): kill switches, revocation markers, cumulative budgets and the
+# nonce/grant stores must survive a restart. AOF, fsync every second, on the `redisdata` volume
+# mounted at /data; no RDB snapshots. Production durability and HA are M9
+# (docs/operations/kill-switch.md).
+exec redis-server --aclfile "$render" --dir /data --appendonly yes --appendfsync everysec --save ""

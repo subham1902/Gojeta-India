@@ -35,8 +35,10 @@ Update this file in every PR. Status values: `done`, `in progress`, `next`, `pla
 - The keyless Anthropic live probe (`scripts/live_smoke.py`): the owner allowed one run (1 Jan 2027). Run from the cloud dev sandbox at b427f1f it reported `passed: false, reachable: false`: that sandbox's egress re-signs TLS with its own CA, so certificate verification against the public roots fails and the connector correctly refuses. The probe has to run from a machine with direct, uninspected egress (`python scripts/live_smoke.py`, no key). Real-model generation is covered only by the fake target.
 - Raw-socket access from the worker to the metadata IP and private ranges must be blocked by the deployment (DOCKER-USER rule or NetworkPolicy); CI checks it only at the SafeHttpClient layer (`docs/operations/worker-isolation.md`).
 - The worker's `AuthorisedLimitGuard` charges counters synchronously inside the event loop with a 2 s Redis socket timeout (not via `asyncio.to_thread`; the contract hook is sync). A stall blocks that job's loop for up to 2 s per call, then the job fails as `worker_error`.
-- A failed revoke commit after the Redis write leaves a `revoked` kill-switch marker on a live connector; it fails safe (the worker refuses its jobs) but needs an operator to clear it.
-- A failed suspend commit after the Redis write leaves a `suspended` kill-switch marker on a still-active connector; it fails safe (the worker refuses its jobs) but needs an operator to clear it.
+- A failed revoke or suspend commit after the Redis write leaves a `revoked` or `suspended` kill-switch marker on a still-active connector. It fails safe (the worker refuses its jobs, and their health results are skipped rather than counted), but an operator has to clear it: procedure in [docs/operations/kill-switch.md](../operations/kill-switch.md).
+- The global kill switch has no API until M8; operators set and clear `killswitch:global` with `redis-cli` as the Redis `admin` user ([kill-switch.md](../operations/kill-switch.md)).
+- Redis holds worker-enforced safety state (kill switches, revocation markers, cumulative budgets, nonces). Compose runs it with AOF persistence (`appendfsync everysec`, volume `redisdata`); production durability and HA are M9. What a data loss would cost is listed in kill-switch.md.
+- `jobs:dead` has no MAXLEN (slow growth, +1 per compose probe run); add a cap or trim policy in M9.
 
 ## Open issues (M3)
 - The local secret store is dev-only until the M9 KMS decision; no real customer credentials before then.

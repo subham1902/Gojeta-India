@@ -62,6 +62,9 @@ services:
     volumes:
       - ./infrastructure/redis/users.acl.template:/etc/redis/users.acl.template:ro
       - ./infrastructure/redis/entrypoint.sh:/etc/redis/entrypoint.sh:ro
+      # AOF persistence (entrypoint.sh): kill switches, revocation markers, budgets and nonces
+      # survive a restart. See docs/operations/kill-switch.md.
+      - redisdata:/data
     ports: ["127.0.0.1:${REDIS_PORT:-6379}:6379"]
     networks: [queue, edge]
     healthcheck:
@@ -186,3 +189,4 @@ secrets:
 
 volumes:
   pgdata:
+  redisdata:
