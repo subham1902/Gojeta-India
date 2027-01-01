@@ -13,10 +13,13 @@ credential through a real `SafeHttpClient` (DNS, IP pinning, TLS with SNI, the
 Pass condition: the API answers HTTP 401 with the documented error envelope
 `{"type": "error", "error": {"type": "authentication_error", ...}}`, and the connector maps it to
 `ConnectorAuthError`. Anything else fails (DNS or TLS failure, a refused target, a timeout, a
-non-JSON or differently shaped 401, a 2xx). Generation through a real model is not tested here.
+non-JSON or differently shaped 401, a 2xx, any redirect). Redirects are never followed
+(`HttpPolicy(max_redirects=0)`, as in the worker): a 401 from another host proves nothing about
+the API. Generation through a real model is not tested here.
 
-Output is one JSON object. Response bodies are never printed beyond the parsed `error.type`.
-The exit code is 0 only on the pass condition.
+Output is one JSON object, also for invalid arguments (`mapped_error: "InvalidArguments"`).
+Response bodies are never printed beyond the parsed `error.type`. The exit code is 0 only on the
+pass condition.
 """
 
 import argparse
@@ -30,8 +33,9 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
+from pydantic import ValidationError
 
-from gojeta.common.net import SafeHttpClient
+from gojeta.common.net import HttpPolicy, SafeHttpClient
 from gojeta.common.net.safe_http import SafeResponse
 from gojeta.connectors.base.contract import (
     CancelToken,
@@ -47,6 +51,7 @@ from gojeta.connectors.llm.anthropic_messages import (
 DEFAULT_BASE_URL = "https://api.anthropic.com"
 DEFAULT_MODEL = "claude-opus-5-5"
 EXPECTED_MAPPING = "ConnectorAuthError"
+INVALID_ARGUMENTS = "InvalidArguments"
 _ERROR_TYPE = re.compile(r"^[a-z_]{1,64}$")
 _PROBE_TIMEOUT_S = 30
 
@@ -124,11 +129,18 @@ async def run_probe(
     resolver: Any = None,
 ) -> ProbeResult:
     """One keyless `validate_connection`. `transport` and `resolver` exist for offline tests."""
-    client = _RecordingClient.for_cloud(resolver=resolver, transport=transport)
+    try:
+        config = AnthropicMessagesConfig(base_url=base_url, model=model)  # type: ignore[arg-type]
+    except ValidationError:
+        return ProbeResult.unreachable(INVALID_ARGUMENTS)  # never echo the rejected values
+    # No redirects: a 3xx fails the probe (no response is recorded, so it reports unreachable).
+    client = _RecordingClient.for_cloud(
+        HttpPolicy(max_redirects=0), resolver=resolver, transport=transport
+    )
     assert isinstance(client, _RecordingClient)
     client.responses = []
     ctx = ConnectorContext(
-        config=AnthropicMessagesConfig(base_url=base_url, model=model),  # type: ignore[arg-type]
+        config=config,
         credential=None,
         http=client,
         limits=LimitGuard(2, None),
