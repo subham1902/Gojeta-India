@@ -20,6 +20,8 @@ from lifecycle_factory import (
 )
 from worker_factory import run_once
 
+from gojeta.common import metrics
+
 # ---------------------------------------------------------------- end to end
 
 
@@ -139,6 +141,20 @@ def test_result_with_invalid_shape_is_dropped(world: World) -> None:
     assert world.ingestor.metrics["invalid_result"] == 3
     assert world.get(cid)["status"] == "validating"
     assert world.jobs(cid)[0].status == "issued"
+
+
+def test_unparseable_results_count_as_invalid_result_drops(world: World) -> None:
+    world.ingestor.ingest_once(10)  # creates the groups
+    world.env.r.xadd(RESULTS_STREAM, {"data": "not json"})
+    world.env.r.xadd(RESULTS_STREAM, {"job_id": "job_x"})
+    world.ingestor.ingest_once(10)
+    assert world.ingestor.metrics["invalid_result"] == 2
+    assert stream_results(world) == []
+    collector = metrics.EventCounterCollector("ingestor", world.ingestor.metrics, results=True)
+    dropped = next(f for f in collector.collect() if f.name == "results_dropped")
+    assert {s.labels["reason"]: s.value for s in dropped.samples if s.name.endswith("_total")}[
+        "invalid_result"
+    ] == 2
 
 
 def test_missing_required_capability_fails(world: World) -> None:

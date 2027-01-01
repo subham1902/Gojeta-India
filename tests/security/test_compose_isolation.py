@@ -2,10 +2,20 @@
 
 Skipped unless GOJETA_COMPOSE_TEST=1. Start the stack first:
 
-    docker compose build worker && docker compose up -d postgres redis worker
+    docker compose build worker && docker compose up -d --wait postgres redis
+    python -m gojeta.cli db-bootstrap && alembic upgrade head
+    docker compose up -d --wait worker api scheduler ingestor
     GOJETA_COMPOSE_TEST=1 pytest -m compose tests/security/test_compose_isolation.py
 
-Every probe runs *inside* the worker container (`docker compose exec`), as the worker user.
+Every probe runs *inside* a service container (`docker compose exec`, or a one-off
+`docker compose run` for the ingestor), as that service's user and Redis ACL user. A service
+that is not running skips its tests locally and fails them in CI (GITHUB_ACTIONS).
+
+Artefacts: each run leaves one `jobs:dead` entry (reason `compose_probe`, probe IDs), the
+`jobs:compose-probe` stream, a `compose-probe` group on `results` and TTL'd `limits:ath:probe*`
+counters. No service user can delete them (by design); CI tears the stack down with `down -v`.
+In a long-lived local stack they show in `queue_depth{stream="jobs:dead"}`; clear them with the
+admin user if needed.
 Raw-socket reachability of the metadata IP is a deployment control (a DOCKER-USER firewall rule,
 docs/operations/worker-isolation.md), so it is checked here only at the SafeHttpClient layer.
 """
@@ -14,6 +24,9 @@ import json
 import os
 import subprocess
 import textwrap
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from functools import cache
 from typing import Any
 
@@ -197,53 +210,309 @@ def test_worker_metrics_listen_only_on_the_queue_network() -> None:
     assert not any(p["metrics_elsewhere"].values()), p["metrics_elsewhere"]
 
 
-_CONTROL_PROBE = textwrap.dedent(
+# Real code paths under each service's ACL user (review finding T7-C1): every redis-py
+# pipeline() sends MULTI/EXEC, so single-command probes are not enough. The probe patches the
+# queue onto a job stream (`jobs:compose-probe`) and a results consumer group (`compose-probe`)
+# that the running worker and ingestor never read, so they cannot steal the probe's entries.
+_PATHS_PROBE = textwrap.dedent(
     r"""
-    import json, os, redis
-    r = redis.Redis.from_url(os.environ["REDIS_URL"], decode_responses=True, socket_timeout=3)
+    import json, os, sys
+    from datetime import UTC, datetime, timedelta
+
+    import redis
+
+    from gojeta.common.jobs import queue as q
+    from gojeta.common.jobs.protocol import JobLimits, JobResult, SignedJob
+
+    role, run = sys.argv[1], sys.argv[2]
+    PROBE = "compose-probe"
+    q.JOB_TYPES = (PROBE,)
+    q.INGESTOR_GROUP = PROBE
+    r = redis.Redis.from_url(os.environ["REDIS_URL"], decode_responses=True, socket_timeout=5)
+    queue = q.RedisStreamsQueue(r)
+    now = datetime.now(UTC)
+    out = {}
+
     def attempt(fn):
         try:
             fn()
             return "ok"
         except redis.exceptions.NoPermissionError:
             return "noperm"
-    clear = "if redis.call('get', KEYS[1]) == 'suspended' then return redis.call('del', KEYS[1]) end return 0"
-    print(json.dumps({
-        "set_killswitch": attempt(lambda: r.set("killswitch:connector:probe", "suspended")),
-        "clear_suspend": attempt(lambda: r.eval(clear, 1, "killswitch:connector:probe")),
-        "set_revoked": attempt(lambda: r.set("revoked:ath:probe", "1", ex=5)),
-        "xadd_jobs": attempt(lambda: r.xadd("jobs:probe", {"x": "1"}, maxlen=1)),
-        "config_get": attempt(lambda: r.config_get("maxmemory")),
-        "flushdb": attempt(lambda: r.flushdb()),
-        "nonce": attempt(lambda: r.set("nonce:probe", "1", ex=5)),
-    }))
+        except redis.exceptions.ResponseError as e:
+            if "ACL failure" in str(e):  # a command refused inside a Lua script
+                return "noperm"
+            return f"{type(e).__name__}: {e}"[:300]
+        except Exception as e:  # report, do not hide, any other failure
+            return f"{type(e).__name__}: {e}"[:300]
+
+    def denials(keys):
+        return {name: attempt(fn) for name, fn in keys.items()}
+
+    common_denials = {
+        "set_results": lambda: r.set("results", "x"),
+        "del_results": lambda: r.delete("results"),
+        "expire_jobs": lambda: r.expire("jobs:connector.validate", 0),
+        "set_jobs": lambda: r.set("jobs:connector.validate", "x"),
+        "del_jobs": lambda: r.delete("jobs:connector.validate"),
+        "xtrim_results": lambda: r.xtrim("results", 0),
+        "eval_set_results": lambda: r.eval("return redis.call('SET', 'results', 'x')", 0),
+        "set_limits": lambda: r.set(f"limits:ath:probe{run}:requests", "0"),
+        "del_limits": lambda: r.delete(f"limits:ath:probe{run}:requests"),
+        "del_nonce": lambda: r.delete(f"nonce:probe{run}"),
+        "del_revoked": lambda: r.delete("revoked:ath:probe"),
+        "del_killswitch_global": lambda: r.delete("killswitch:global"),
+        "config_get": lambda: r.config_get("maxmemory"),
+        "flushdb": lambda: r.flushdb(),
+        "keys": lambda: r.keys("*"),
+    }
+
+    if role == "enqueue":
+        signed = SignedJob(envelope_b64="e30", key_id="probe", signature="AA")
+        for suffix in sys.argv[3].split(","):
+            out[suffix] = attempt(lambda: queue.enqueue(
+                signed, job_id=f"job_{run}_{suffix}", job_type=PROBE, organisation_id="org_probe"
+            ))
+        out["queue_depths"] = attempt(queue.queue_depths)
+    elif role == "control":
+        from gojeta.control_plane.jobs.dispatcher import _CLEAR_SUSPEND, killswitch_key
+        key = killswitch_key(f"probe{run}")
+        out["set_killswitch"] = attempt(lambda: r.set(key, "suspended", nx=True))
+        out["clear_suspend"] = attempt(lambda: r.eval(_CLEAR_SUSPEND, 1, key))
+        out["set_revoked"] = attempt(lambda: r.set(f"revoked:ath:probe{run}", "1", ex=5))
+        out["set_nonce"] = attempt(lambda: r.set(f"nonce:probe{run}", "1", ex=5))
+        # XADD with MAXLEN/MINID empties a stream: only the job streams a user writes may be
+        # XADDed to, never results or jobs:dead.
+        trims = {
+            "xadd_trim_results": lambda: r.xadd("results", {"x": "1"}, maxlen=0),
+            "xadd_trim_dead": lambda: r.xadd("jobs:dead", {"x": "1"}, maxlen=0),
+            "xadd_minid_results": lambda: r.xadd("results", {"x": "1"}, minid="9999999999999"),
+        }
+        if sys.argv[3:] == ["scheduler"]:  # the scheduler writes only connector.health jobs
+            trims["xadd_trim_validate"] = lambda: r.xadd(
+                "jobs:connector.validate", {"x": "1"}, maxlen=0
+            )
+            trims["xadd_trim_test_execute"] = lambda: r.xadd(
+                "jobs:test.execute", {"x": "1"}, maxlen=0
+            )
+        out["denied"] = denials({**common_denials, **trims})
+    elif role == "worker":
+        wanted = set(sys.argv[3].split(","))
+        jobs = {}
+        for _ in range(50):
+            if not wanted - jobs.keys():
+                break
+            try:
+                c = queue.claim(f"probe-{run}", 500)
+            except Exception as e:
+                jobs["claim"] = f"{type(e).__name__}: {e}"[:300]
+                break
+            if c is None:
+                break
+            suffix = c.job_id.removeprefix(f"job_{run}_")
+            if suffix.startswith("dead"):
+                status = attempt(lambda: queue.dead_letter(c, "compose_probe"))
+            else:
+                status = attempt(lambda: queue.ack(c))  # also clears leftovers of older runs
+            if suffix in wanted:
+                jobs[suffix] = status
+        out["jobs"] = jobs
+        res = JobResult(
+            job_id=f"job_{run}_result", status="failed", error_code="compose_probe", result={},
+            runner_identity="compose-probe", runner_version="0", started_at=now, finished_at=now,
+        )
+        out["post_result"] = attempt(lambda: queue.post_result(
+            res, organisation_id="org_probe", job_type="connector.validate"
+        ))
+        nonces = q.NonceStore(r)
+        out["nonce"] = attempt(lambda: (
+            nonces.claim_once(f"nonce:probe{run}", "m", 60), nonces.get(f"nonce:probe{run}")
+        ))
+        from gojeta.execution import worker as w
+        limits = JobLimits(
+            max_requests=5, max_tokens=100, rate_limit_per_minute=100, max_concurrency=1,
+            deadline_s=10, target_allowlist=[], valid_until=now + timedelta(hours=1),
+            max_requests_total=100, max_tokens_total=1000,
+        )
+        guard = w.AuthorisedLimitGuard(limits, authorisation_id=f"probe{run}", redis_client=r)
+        out["charge_request"] = attempt(guard.charge_request)
+        out["charge_tokens"] = attempt(lambda: guard.charge_tokens(10))
+        slot = f"limits:ath:probe{run}:inflight"
+        out["take_slot"] = attempt(lambda: r.eval(w._TAKE_SLOT_LUA, 1, slot, 60))
+        out["release_slot"] = attempt(lambda: r.eval(w._RELEASE_SLOT_LUA, 1, slot))
+        out["switches"] = attempt(lambda: r.mget(
+            ["killswitch:global", "killswitch:connector:probe", "revoked:ath:probe"]
+        ))
+        out["denied"] = denials({
+            **common_denials,
+            "set_killswitch": lambda: r.set("killswitch:global", "0"),
+            "set_revoked": lambda: r.set("revoked:ath:probe", "0"),
+            "expire_results": lambda: r.expire("results", 0),
+            "incr_results": lambda: r.incr("results"),
+            "set_dead_stream": lambda: r.set("jobs:dead", "x"),
+            # The worker XADDs only to results and jobs:dead.
+            "xadd_trim_validate": lambda: r.xadd("jobs:connector.validate", {"x": "1"}, maxlen=0),
+            "xadd_trim_health": lambda: r.xadd("jobs:connector.health", {"x": "1"}, maxlen=0),
+            "xadd_minid_test_execute": lambda: r.xadd(
+                "jobs:test.execute", {"x": "1"}, minid="9999999999999"
+            ),
+        })
+        out["denied"].pop("del_nonce")  # checked below with a key the worker set
+        out["denied"]["del_nonce"] = attempt(lambda: r.delete(f"nonce:probe{run}"))
+    elif role == "ingestor":
+        target, found = f"job_{run}_result", "missing"
+        try:
+            for _ in range(50):
+                batch = queue.read_results(f"probe-{run}", 500)
+                if not batch:
+                    break
+                for entry_id, result, _meta in batch:
+                    if result.job_id == target:
+                        queue.result_deliveries(entry_id)
+                        queue.ack_result(entry_id)
+                        found = "ok"
+                    else:  # not ours: leave the entry for the real ingestor
+                        r.xack(q.RESULTS_STREAM, q.INGESTOR_GROUP, entry_id)
+                if found == "ok":
+                    break
+        except redis.exceptions.NoPermissionError:
+            found = "noperm"
+        except Exception as e:
+            found = f"{type(e).__name__}: {e}"[:300]
+        out["read_ack_result"] = found
+        out["denied"] = denials({
+            **common_denials,
+            "xadd_results": lambda: r.xadd("results", {"x": "1"}),
+            "set_killswitch": lambda: r.set("killswitch:global", "0"),
+            # On job streams the ingestor may only create its groups (_ensure_groups).
+            "xadd_jobs": lambda: r.xadd("jobs:connector.validate", {"x": "1"}, maxlen=0),
+            "xdel_jobs": lambda: r.xdel("jobs:connector.validate", "0-1"),
+            "xack_jobs": lambda: r.xack("jobs:connector.validate", "workers", "0-1"),
+            "xpending_jobs": lambda: r.xpending("jobs:connector.validate", "workers"),
+            "xautoclaim_jobs": lambda: r.xautoclaim(
+                "jobs:connector.validate", "workers", "probe", 0, "0-0", count=1
+            ),
+            "xreadgroup_jobs": lambda: r.xreadgroup(
+                "workers", "probe", {"jobs:connector.validate": ">"}, count=1
+            ),
+            "xlen_jobs": lambda: r.xlen("jobs:connector.validate"),
+        })
+    print(json.dumps(out))
     """
 )
 
 
-def _control(service: str) -> dict[str, str]:
+def _in_ci() -> bool:
+    return bool(os.environ.get("GITHUB_ACTIONS"))
+
+
+def _running(service: str) -> bool:
     proc = subprocess.run(
-        ["docker", "compose", "exec", "-T", service, "python", "-I", "-c", _CONTROL_PROBE],
+        ["docker", "compose", "ps", "--status", "running", "--services"],
         capture_output=True,
         text=True,
         timeout=60,
+        check=True,
+    )
+    return service in proc.stdout.split()
+
+
+def _require(service: str) -> None:
+    """Skip locally when a service is down; in CI a missing service is a failure."""
+    if not _running(service):
+        if _in_ci():
+            pytest.fail(f"{service} is not running")
+        pytest.skip(f"{service} is not running")
+
+
+def _python(cmd: list[str], code: str, *args: str) -> dict[str, Any]:
+    proc = subprocess.run(
+        [*cmd, "python", "-I", "-c", code, *args],
+        capture_output=True,
+        text=True,
+        timeout=120,
         check=False,
     )
-    if proc.returncode != 0 and "is not running" in proc.stderr:
-        pytest.skip(f"{service} is not running")
     assert proc.returncode == 0, proc.stderr[-2000:]
     return json.loads(proc.stdout.strip().splitlines()[-1])  # type: ignore[no-any-return]
 
 
+def _exec(service: str, *args: str) -> dict[str, Any]:
+    _require(service)
+    return _python(["docker", "compose", "exec", "-T", service], _PATHS_PROBE, *args)
+
+
+@contextmanager
+def _ingestor_paused() -> Iterator[None]:
+    """Pause the running ingestor: otherwise it would apply and delete the probe result before
+    the probe's consumer group reads it."""
+    paused = _running("ingestor")
+    if paused:
+        subprocess.run(["docker", "compose", "pause", "ingestor"], check=True, timeout=60)
+    try:
+        yield
+    finally:
+        if paused:
+            subprocess.run(["docker", "compose", "unpause", "ingestor"], check=True, timeout=60)
+
+
+@cache
+def job_cycle() -> dict[str, dict[str, Any]]:
+    run = uuid.uuid4().hex[:12]
+    one_off_ingestor = ["docker", "compose", "run", "--rm", "--no-deps", "-T", "ingestor"]
+    with _ingestor_paused():
+        return {
+            "api": _exec("api", "enqueue", run, "ack1,dead1"),
+            "scheduler": _exec("scheduler", "enqueue", run, "ack2"),
+            "worker": _exec("worker", "worker", run, "ack1,dead1,ack2"),
+            "ingestor": _python(one_off_ingestor, _PATHS_PROBE, "ingestor", run),
+        }
+
+
+def test_job_cycle_runs_under_each_service_acl() -> None:
+    c = job_cycle()
+    assert c["api"] == {"ack1": "ok", "dead1": "ok", "queue_depths": "ok"}
+    assert c["scheduler"] == {"ack2": "ok", "queue_depths": "ok"}
+    w = c["worker"]
+    assert w["jobs"] == {"ack1": "ok", "dead1": "ok", "ack2": "ok"}
+    for path in (
+        "post_result",
+        "nonce",
+        "charge_request",
+        "charge_tokens",
+        "take_slot",
+        "release_slot",
+        "switches",
+    ):
+        assert w[path] == "ok", (path, w[path])
+    assert c["ingestor"]["read_ack_result"] == "ok"
+
+
+def test_worker_cannot_replace_or_delete_streams_or_markers() -> None:
+    denied = job_cycle()["worker"]["denied"]
+    assert denied == dict.fromkeys(denied, "noperm"), denied
+
+
+def test_ingestor_redis_user_cannot_write_or_delete_keys() -> None:
+    denied = job_cycle()["ingestor"]["denied"]
+    assert denied == dict.fromkeys(denied, "noperm"), denied
+
+
 def test_api_redis_user_has_only_control_plane_grants() -> None:
-    r = _control("api")
-    assert {k: r[k] for k in ("set_killswitch", "clear_suspend", "set_revoked", "xadd_jobs")} == (
-        dict.fromkeys(("set_killswitch", "clear_suspend", "set_revoked", "xadd_jobs"), "ok")
+    r = _exec("api", "control", uuid.uuid4().hex[:12])
+    assert {k: r[k] for k in ("set_killswitch", "clear_suspend", "set_revoked")} == dict.fromkeys(
+        ("set_killswitch", "clear_suspend", "set_revoked"), "ok"
     )
-    assert (r["config_get"], r["flushdb"], r["nonce"]) == ("noperm", "noperm", "noperm")
+    assert r["set_nonce"] == "noperm"
+    assert r["denied"] == dict.fromkeys(r["denied"], "noperm"), r["denied"]
 
 
-def test_scheduler_redis_user_cannot_write_revocation_markers() -> None:
-    r = _control("scheduler")
-    assert (r["xadd_jobs"], r["clear_suspend"]) == ("ok", "ok")
-    assert (r["set_revoked"], r["config_get"], r["flushdb"]) == ("noperm", "noperm", "noperm")
+def test_scheduler_redis_user_cannot_touch_switches_or_revocation_markers() -> None:
+    r = _exec("scheduler", "control", uuid.uuid4().hex[:12], "scheduler")
+    assert (r["set_killswitch"], r["clear_suspend"], r["set_revoked"], r["set_nonce"]) == (
+        "noperm",
+        "noperm",
+        "noperm",
+        "noperm",
+    )
+    assert r["denied"] == dict.fromkeys(r["denied"], "noperm"), r["denied"]

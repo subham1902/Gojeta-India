@@ -1,14 +1,28 @@
 # Redis ACL for the Compose stack (M4 Task 7). entrypoint.sh drops comment lines and replaces
 # each #@NAME@ with the SHA-256 of a password from the environment. default is disabled.
+# Needs Redis 7.2+ (selectors are 7.0, client|setinfo is 7.2); compose.yml pins redis:7.4.
+# Root permissions hold the consumer stream commands. Each (...) selector binds a
+# set of commands to its own key patterns: no user can write (XADD) to a stream it does not
+# write in code, or SET/EXPIRE/DEL/INCR any stream key.
+# A command (also one called from Lua) is allowed only if the root or one selector allows
+# the command together with every key it touches.
 user default off
 # Host-side tooling and the test suite only (published on 127.0.0.1). Never give it to a service.
 user admin on #@ADMIN@ ~* &* +@all
-# API: enqueue jobs, set and clear kill-switch markers, set authorisation revocation markers.
-user api on #@API@ resetchannels ~jobs:* ~results ~killswitch:* ~revoked:* -@all +ping +client|setinfo +client|setname +xadd +xgroup|create +xlen +set +get +del +eval
-# Scheduler: enqueue health jobs (dispatcher). No revocation markers.
-user scheduler on #@SCHEDULER@ resetchannels ~jobs:* ~results ~killswitch:* -@all +ping +client|setinfo +client|setname +xadd +xgroup|create +xlen +set +get +del +eval
-# Ingestor: consume results.
-user ingestor on #@INGESTOR@ resetchannels ~jobs:* ~results -@all +ping +client|setinfo +client|setname +xgroup|create +xautoclaim +xreadgroup +xack +xdel +xlen
-# Worker: consume jobs, post results and dead letters, single-use markers, limit counters.
-# Kill-switch and revocation keys are read-only (%R); no DEL, KEYS, CONFIG or FLUSH*.
-user worker on #@WORKER@ resetchannels ~jobs:* ~results ~nonce:* ~grant:* ~limits:* %R~killswitch:* %R~revoked:* -@all +ping +client|setinfo +client|setname +xgroup|create +xadd +xautoclaim +xreadgroup +xack +xdel +xpending +xlen +set +get +mget +incr +incrby +decr +expire +eval
+# API: enqueue jobs (XADD only on the job-type streams, so XADD MAXLEN/MINID cannot empty
+# results or jobs:dead; jobs:compose-probe is the isolation self-test stream, read by nothing)
+# and read depths (no MULTI: it sends no pipelines); set kill-switch and
+# revocation markers; the dispatcher's clear-suspend Lua reads and deletes a connector
+# kill switch (DEL is limited to killswitch:connector:*; revocation markers are never deleted).
+user api on #@API@ resetchannels -@all +ping +client|setinfo +client|setname ~jobs:* ~results +xgroup|create +xlen (~jobs:connector.validate ~jobs:connector.health ~jobs:test.execute ~jobs:compose-probe +xadd) (~killswitch:* ~revoked:* +set) (~killswitch:connector:* +get +del +eval)
+# Scheduler: enqueue health jobs only (XADD only on jobs:connector.health and the self-test
+# stream). No kill-switch or revocation access.
+user scheduler on #@SCHEDULER@ resetchannels -@all +ping +client|setinfo +client|setname ~jobs:* ~results +xgroup|create +xlen (~jobs:connector.health ~jobs:compose-probe +xadd)
+# Ingestor: consume results (MULTI/EXEC for the ack pipeline, XPENDING for delivery counts).
+# On the job streams it may only create the consumer groups (_ensure_groups).
+user ingestor on #@INGESTOR@ resetchannels -@all +ping +client|setinfo +client|setname +multi +exec +discard ~results +xgroup|create +xautoclaim +xreadgroup +xack +xdel +xpending +xlen (~jobs:* +xgroup|create)
+# Worker: consume jobs; post results and dead letters (XADD only on results and jobs:dead, so
+# XADD MAXLEN/MINID cannot empty a job stream); MULTI/EXEC for the ack, dead-letter and
+# rate-limit pipelines; single-use markers; limit counters (and their Lua); kill-switch and
+# revocation keys read-only (%R). No DEL, KEYS, CONFIG or FLUSH*, also not from Lua.
+user worker on #@WORKER@ resetchannels -@all +ping +client|setinfo +client|setname +multi +exec +discard ~jobs:* ~results +xgroup|create +xautoclaim +xreadgroup +xack +xdel +xpending +xlen (~results ~jobs:dead +xadd) (~nonce:* ~grant:* +set +get) (~limits:* +get +incr +incrby +decr +expire +eval) (%R~killswitch:* %R~revoked:* +get +mget)

@@ -4,6 +4,7 @@ Label values are always drawn from fixed sets (route templates, job types, outco
 names, event codes). Never put an ID, a URL, a tenant name or any user input in a label.
 """
 
+import logging
 import re
 import socket
 import threading
@@ -14,6 +15,7 @@ from prometheus_client import CollectorRegistry, Counter, Histogram, start_http_
 from prometheus_client.core import CounterMetricFamily, GaugeMetricFamily, Metric
 from prometheus_client.registry import Collector
 
+logger = logging.getLogger("gojeta.common.metrics")
 REGISTRY = CollectorRegistry(auto_describe=True)
 
 JOB_TYPES = frozenset({"connector.validate", "connector.health", "test.execute"})
@@ -82,7 +84,9 @@ class QueueDepthCollector(Collector):
         )
         try:
             depths = self._depths()
-        except Exception:  # noqa: BLE001 - a scrape must not fail because Redis is down
+        except Exception as e:  # noqa: BLE001 - a scrape must not fail because Redis is down
+            # The class name only: a Redis error message can carry server-side detail.
+            logger.warning("queue depth read failed", extra={"error": type(e).__name__})
             depths = {}
         for stream, depth in sorted(depths.items()):
             if stream in self._streams:

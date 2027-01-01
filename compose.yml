@@ -50,7 +50,7 @@ services:
     volumes: [pgdata:/var/lib/postgresql/data]
 
   redis:
-    image: redis:7
+    image: redis:7.4
     user: redis
     entrypoint: ["/bin/sh", "/etc/redis/entrypoint.sh"]
     environment:

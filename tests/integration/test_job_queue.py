@@ -1,6 +1,8 @@
+import logging
 import time
 from typing import Any
 
+import pytest
 import redis
 
 from gojeta.common.jobs.protocol import JobResult, SignedJob
@@ -164,10 +166,17 @@ def test_queue_depths(redis_client: redis.Redis) -> None:
 
 
 def test_groups_are_created_idempotently(redis_client: redis.Redis) -> None:
-    RedisStreamsQueue(redis_client).queue_depths()
-    RedisStreamsQueue(redis_client).queue_depths()
+    RedisStreamsQueue(redis_client).read_results("i1", block_ms=1)
+    RedisStreamsQueue(redis_client).read_results("i1", block_ms=1)
     groups = {g["name"] for g in redis_client.xinfo_groups("results")}
     assert groups == {"ingestors"}
+
+
+def test_queue_depths_creates_nothing(redis_client: redis.Redis) -> None:
+    """A metrics scrape reads lengths only: no XGROUP CREATE, no MKSTREAM."""
+    q = RedisStreamsQueue(redis_client)
+    assert set(q.queue_depths().values()) == {0}
+    assert redis_client.keys("*") == []
 
 
 def test_redis_url_credentials_accepted() -> None:
@@ -215,3 +224,47 @@ def test_acked_job_entry_is_deleted(redis_client: redis.Redis) -> None:
     q.ack(claimed)
     assert redis_client.xlen("jobs:connector.validate") == 0
     assert redis_client.xrange("jobs:connector.validate") == []
+
+
+def test_unparseable_results_are_reported_and_dropped(
+    redis_client: redis.Redis, caplog: pytest.LogCaptureFixture
+) -> None:
+    q = RedisStreamsQueue(redis_client)
+    q.read_results("i1", block_ms=10)  # creates the group
+    garbage = [
+        {"job_id": "job_1"},  # no data field
+        {"data": "SECRET-PAYLOAD not json"},
+        {"data": '{"job_id": "SECRET-PAYLOAD"}'},  # JSON, not a JobResult
+    ]
+    ids = [redis_client.xadd("results", fields) for fields in garbage]  # type: ignore[arg-type]
+    drops: list[str] = []
+    with caplog.at_level(logging.WARNING, logger="gojeta.common.jobs.queue"):
+        assert q.read_results("i1", block_ms=50, on_drop=drops.append) == []
+    assert drops == ["invalid_result"] * 3
+    assert redis_client.xlen("results") == 0
+    assert redis_client.xpending("results", "ingestors")["pending"] == 0
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert [getattr(r, "entry_id", None) for r in warnings] == ids
+    assert all(getattr(r, "reason", None) == "unparseable" for r in warnings)
+    assert "SECRET-PAYLOAD" not in caplog.text
+    assert all("SECRET-PAYLOAD" not in str(r.__dict__) for r in caplog.records)
+
+
+def test_deleted_reclaimed_result_is_reported(redis_client: redis.Redis) -> None:
+    q = RedisStreamsQueue(redis_client, idle_ms=20)
+    q.post_result(_result(), organisation_id="org_1", job_type="connector.validate")
+    ((entry_id, _r, _m),) = q.read_results("i1", block_ms=50)
+    redis_client.xdel("results", entry_id)
+    time.sleep(0.05)
+    drops: list[str] = []
+    assert q.read_results("i2", block_ms=10, on_drop=drops.append) == []
+    assert drops == ["invalid_result"]
+    assert redis_client.xpending("results", "ingestors")["pending"] == 0
+
+
+def test_dropped_results_are_not_reported_without_a_callback(redis_client: redis.Redis) -> None:
+    q = RedisStreamsQueue(redis_client)
+    q.read_results("i1", block_ms=10)
+    redis_client.xadd("results", {"data": "x"})
+    assert q.read_results("i1", block_ms=50) == []  # still dropped, never loops
+    assert redis_client.xlen("results") == 0

@@ -251,6 +251,48 @@ def test_third_delivery_is_dead_lettered_with_result(env: Env) -> None:
     assert [d["reason"] for d in dead(env)] == ["max_deliveries"]
 
 
+def _processed(job_type: str, outcome: str) -> float:
+    from gojeta.common import metrics
+
+    value = metrics.REGISTRY.get_sample_value(
+        "jobs_processed_total", {"job_type": job_type, "outcome": outcome}
+    )
+    return value or 0.0
+
+
+def _third_delivery(env: Env) -> Any:
+    from gojeta.common.jobs.queue import ClaimedJob
+
+    job = envelope(env)
+    signed = sign_job(job, private_key=env.signing, key_id="k1")
+    entry = enqueue(env, job, signed)
+    return ClaimedJob(entry, f"jobs:{job.job_type}", 3, signed, job.job_id, job.job_type, "")
+
+
+def test_max_deliveries_dead_letter_counts_as_rejected(env: Env) -> None:
+    rejected = _processed("connector.validate", "rejected")
+    failed = _processed("connector.validate", "failed")
+    res = asyncio.run(env.worker._process(_third_delivery(env)))
+    assert res is not None and res.error_code == "dead_lettered"
+    assert _processed("connector.validate", "rejected") == rejected + 1
+    assert _processed("connector.validate", "failed") == failed
+
+
+def test_max_deliveries_dead_letter_is_counted_even_if_posting_fails(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*args: Any, **kwargs: Any) -> None:
+        raise redis.ConnectionError("down")
+
+    claimed = _third_delivery(env)
+    monkeypatch.setattr(env.worker._queue, "post_result", refuse)
+    rejected = _processed("connector.validate", "rejected")
+    with pytest.raises(redis.ConnectionError):
+        asyncio.run(env.worker._process(claimed))
+    assert [d["reason"] for d in dead(env)] == ["max_deliveries"]
+    assert _processed("connector.validate", "rejected") == rejected + 1
+
+
 def test_planted_credential_never_leaves_worker(
     redis_client: redis.Redis, caplog: pytest.LogCaptureFixture
 ) -> None:

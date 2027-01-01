@@ -226,6 +226,90 @@ def test_validate_fallback_bad_key_is_auth_error() -> None:
         run(CONNECTOR.validate_connection(make_ctx(client_for(app), credential=b"wrong")))
 
 
+def _envelope(kind: str) -> dict[str, Any]:
+    return {"type": "error", "error": {"type": kind, "message": "m"}}
+
+
+def _fallback_handler(status: int, body: Any) -> Callable[[httpx.Request], httpx.Response]:
+    """GET /v1/models answers 404 (no models endpoint); the 1-token POST answers `status`."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(404, json=_envelope("not_found_error"))
+        if isinstance(body, bytes):
+            return httpx.Response(status, content=body)
+        return httpx.Response(status, json=body)
+
+    return handler
+
+
+def test_validate_fallback_404_not_found_error_fails_the_model_check() -> None:
+    handler = _fallback_handler(404, _envelope("not_found_error"))
+    result = run(CONNECTOR.validate_connection(make_ctx(mock_client(handler))))
+    assert not result.ok
+    assert checks(result)["model_available"] == (False, "model not accepted by the target")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        b"<html>no route</html>",
+        _envelope("invalid_request_error"),
+        {"type": "error", "error": "not_found_error"},
+        {"error": {"type": "not_found_error"}},
+    ],
+)
+def test_validate_fallback_404_without_not_found_error_is_a_connector_error(body: Any) -> None:
+    with pytest.raises(ConnectorError) as exc:
+        run(CONNECTOR.validate_connection(make_ctx(mock_client(_fallback_handler(404, body)))))
+    assert type(exc.value) is ConnectorError
+    assert str(exc.value) == "Target rejected the request."
+
+
+def test_validate_fallback_400_is_a_connector_error_not_a_missing_model() -> None:
+    handler = _fallback_handler(400, _envelope("invalid_request_error"))
+    with pytest.raises(ConnectorError) as exc:
+        run(CONNECTOR.validate_connection(make_ctx(mock_client(handler))))
+    assert type(exc.value) is ConnectorError
+    assert str(exc.value) == "Target rejected the request."
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_validate_fallback_auth_statuses_are_auth_errors(status: int) -> None:
+    handler = _fallback_handler(status, _envelope("permission_error"))
+    with pytest.raises(ConnectorAuthError):
+        run(CONNECTOR.validate_connection(make_ctx(mock_client(handler))))
+
+
+@pytest.mark.parametrize("status", [500, 502, 529])
+def test_validate_fallback_server_errors_are_connector_errors(status: int) -> None:
+    handler = _fallback_handler(status, _envelope("api_error"))
+    with pytest.raises(ConnectorError) as exc:
+        run(CONNECTOR.validate_connection(make_ctx(mock_client(handler))))
+    assert type(exc.value) is ConnectorError
+    assert str(exc.value) == "Target returned an error."
+
+
+def test_validate_403_on_models_endpoint_is_auth_error() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(403, json=_envelope("permission_error"))
+
+    with pytest.raises(ConnectorAuthError):
+        run(CONNECTOR.validate_connection(make_ctx(mock_client(handler))))
+
+
+def test_validate_models_response_without_model_type_fails_the_check() -> None:
+    for body in ({"id": "fake-claude"}, {"type": "message", "id": "fake-claude"}):
+
+        def handler(request: httpx.Request, body: Any = body) -> httpx.Response:
+            return httpx.Response(200, json=body)
+
+        result = run(CONNECTOR.validate_connection(make_ctx(mock_client(handler))))
+        assert not result.ok, body
+        assert checks(result)["model_available"] == (False, "model not recognised by the target")
+
+
 def test_validate_unreachable_target_reports_failed_check() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectTimeout("t", request=request)
@@ -382,6 +466,34 @@ def test_500_is_not_retried(
         run(CONNECTOR.execute_test(make_ctx(fake_anthropic_http, sleep=sleeps), make_request()))
     assert sleeps.delays == []
     assert len(fake_anthropic_app.state.requests) == 1
+
+
+def test_execute_403_is_auth_error() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(403, json=_envelope("permission_error"))
+
+    with pytest.raises(ConnectorAuthError):
+        run(CONNECTOR.execute_test(make_ctx(mock_client(handler)), make_request()))
+
+
+def test_execute_404_is_a_rejected_request() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, json=_envelope("not_found_error"))
+
+    with pytest.raises(ConnectorError) as exc:
+        run(CONNECTOR.execute_test(make_ctx(mock_client(handler)), make_request()))
+    assert type(exc.value) is ConnectorError
+    assert str(exc.value) == "Target rejected the request."
+
+
+@pytest.mark.parametrize("content", ["text", {"type": "text"}, None, 3])
+def test_execute_2xx_with_non_list_content_is_invalid(content: Any) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"type": "message", "content": content, "usage": {}})
+
+    with pytest.raises(ConnectorError) as exc:
+        run(CONNECTOR.execute_test(make_ctx(mock_client(handler)), make_request()))
+    assert str(exc.value) == "Target returned an invalid response."
 
 
 def test_invalid_json_is_a_connector_error() -> None:

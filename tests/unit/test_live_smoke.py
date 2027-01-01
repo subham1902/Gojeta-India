@@ -130,3 +130,69 @@ def test_live_smoke_script_is_not_collected(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(socket.socket, "connect", no_network)
     module = load_script()  # importing has no side effects and needs no network
     assert callable(module.main)
+
+
+async def _public_resolver(host: str, port: int) -> list[str]:
+    return ["203.0.113.10"]
+
+
+def _streamed(handler: Any) -> httpx.MockTransport:
+    def wrapped(request: httpx.Request) -> httpx.Response:
+        resp = handler(request)
+        return httpx.Response(
+            resp.status_code,
+            headers=resp.headers,
+            stream=httpx.ByteStream(resp.content),
+            request=request,
+        )
+
+    return httpx.MockTransport(wrapped)
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+def test_probe_fails_on_a_redirect_even_if_the_next_host_answers_401(
+    smoke: Any, status: int
+) -> None:
+    hosts: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        host = request.headers["host"]  # the URL carries the pinned IP; Host names the target
+        hosts.append(host)
+        if host == "api.anthropic.com":
+            return httpx.Response(status, headers={"location": "https://evil.example/anything"})
+        return httpx.Response(401, content=ENVELOPE, headers={"request-id": "r"})
+
+    result = asyncio.run(smoke.run_probe(transport=_streamed(handler), resolver=_public_resolver))
+    assert not result.passed, result
+    assert result.status_code != 401
+    assert hosts == ["api.anthropic.com"]  # the redirect is never followed
+
+
+def test_probe_fails_on_a_timeout(smoke: Any) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("timed out", request=request)
+
+    result = asyncio.run(smoke.run_probe(transport=_streamed(handler), resolver=_public_resolver))
+    assert not result.passed and not result.reachable
+    assert result.status_code is None
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--base-url", "http://api.anthropic.com"],
+        ["--base-url", "https://user:pw@api.anthropic.com"],
+        ["--model", "../admin"],
+        ["--model", ""],
+    ],
+)
+def test_bad_arguments_emit_the_json_failure_contract(
+    smoke: Any, argv: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    code = smoke.main(argv)
+    out = capsys.readouterr().out
+    result = json.loads(out)
+    assert code != 0
+    assert result["passed"] is False
+    assert result["mapped_error"] == "InvalidArguments"
+    assert "pw" not in out and "Traceback" not in out

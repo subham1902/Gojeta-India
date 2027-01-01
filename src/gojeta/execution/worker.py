@@ -315,8 +315,16 @@ class Worker:
                 await asyncio.to_thread(
                     self._queue.dead_letter, trusted, "max_deliveries", untrusted=False
                 )
+                # Dead-lettered: counted as rejected, and before posting, because the entry is
+                # gone and a failed post will not bring it back for another count.
+                metrics.record_job(envelope.job_type, "rejected", self._elapsed(started))
                 return await self._post(
-                    trusted, envelope, started, _Outcome("failed", "dead_lettered", {}), ack=False
+                    trusted,
+                    envelope,
+                    started,
+                    _Outcome("failed", "dead_lettered", {}),
+                    ack=False,
+                    record=False,
                 )
             await self._claim_nonce(trusted, envelope)
             await self._check_switches(envelope)
@@ -355,6 +363,7 @@ class Worker:
         outcome: _Outcome,
         *,
         ack: bool,
+        record: bool = True,
     ) -> JobResult:
         result = JobResult(
             job_id=envelope.job_id,
@@ -375,7 +384,8 @@ class Worker:
         if ack:
             await asyncio.to_thread(self._queue.ack, claimed)
         self._log(envelope.job_id, envelope.job_type, outcome.error_code or outcome.status)
-        metrics.record_job(envelope.job_type, outcome.status, self._elapsed(started))
+        if record:
+            metrics.record_job(envelope.job_type, outcome.status, self._elapsed(started))
         return result
 
     def _elapsed(self, started: datetime) -> float:

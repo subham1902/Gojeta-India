@@ -177,12 +177,29 @@ def _json(resp: SafeResponse) -> Any:
         raise ConnectorError(_ERR_INVALID) from None
 
 
-def _resolved_model(resp: SafeResponse, model: str) -> str | None:
-    """The model ID the models endpoint reports, if it is `model` or a dated form of it."""
+def _error_type(resp: SafeResponse) -> str | None:
+    """`error.type` of the documented envelope `{"type": "error", "error": {"type": ...}}`."""
     try:
-        reported = json.loads(resp.content).get("id")
-    except (ValueError, AttributeError, RecursionError):
+        data = json.loads(resp.content)
+    except (ValueError, RecursionError):
         return None
+    if not isinstance(data, dict) or data.get("type") != "error":
+        return None
+    err = data.get("error")
+    kind = err.get("type") if isinstance(err, dict) else None
+    return kind if isinstance(kind, str) else None
+
+
+def _resolved_model(resp: SafeResponse, model: str) -> str | None:
+    """The model ID a models-endpoint object (`type: "model"`) reports, if it is `model` or a
+    dated form of it."""
+    try:
+        data = json.loads(resp.content)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(data, dict) or data.get("type") != "model":
+        return None
+    reported = data.get("id")
     if not isinstance(reported, str) or not _MODEL.match(reported):
         return None
     if reported == model or reported.startswith(model + "-"):
@@ -303,7 +320,9 @@ class AnthropicMessagesConnector:
         resp = await self._send(ctx, cfg, "POST", "/v1/messages", probe)
         if _is_ok(resp):
             return _result(True, None)
-        if resp.status_code in (400, 404):
+        # Only the documented unknown-model answer fails the model check; any other 4xx/5xx
+        # (a bad header, a gateway without this route, auth) is mapped like every other error.
+        if resp.status_code == 404 and _error_type(resp) == "not_found_error":
             return _result(False, "model not accepted by the target")
         raise status_error(resp, retryable=False)
 
