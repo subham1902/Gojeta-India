@@ -288,12 +288,16 @@ _PATHS_PROBE = textwrap.dedent(
             "xadd_trim_dead": lambda: r.xadd("jobs:dead", {"x": "1"}, maxlen=0),
             "xadd_minid_results": lambda: r.xadd("results", {"x": "1"}, minid="9999999999999"),
         }
+        trims["xadd_trim_test_execute"] = lambda: r.xadd(
+            "jobs:test.execute", {"x": "1"}, maxlen=0
+        )
         if sys.argv[3:] == ["scheduler"]:  # the scheduler writes only connector.health jobs
             trims["xadd_trim_validate"] = lambda: r.xadd(
                 "jobs:connector.validate", {"x": "1"}, maxlen=0
             )
-            trims["xadd_trim_test_execute"] = lambda: r.xadd(
-                "jobs:test.execute", {"x": "1"}, maxlen=0
+        else:  # the api writes only connector.validate jobs
+            trims["xadd_trim_health"] = lambda: r.xadd(
+                "jobs:connector.health", {"x": "1"}, maxlen=0
             )
         out["denied"] = denials({**common_denials, **trims})
     elif role == "worker":
@@ -317,6 +321,11 @@ _PATHS_PROBE = textwrap.dedent(
             if suffix in wanted:
                 jobs[suffix] = status
         out["jobs"] = jobs
+        # claim() hands back extra entries of a multi-stream read with XCLAIM (JUSTID).
+        out["release"] = attempt(lambda: r.xclaim(
+            q._job_stream(PROBE), q.WORKER_GROUP, f"probe-{run}", 0, ["0-1"],
+            idle=1, retrycount=0, justid=True,
+        ))
         res = JobResult(
             job_id=f"job_{run}_result", status="failed", error_code="compose_probe", result={},
             runner_identity="compose-probe", runner_version="0", started_at=now, finished_at=now,
@@ -355,6 +364,10 @@ _PATHS_PROBE = textwrap.dedent(
             "xadd_trim_health": lambda: r.xadd("jobs:connector.health", {"x": "1"}, maxlen=0),
             "xadd_minid_test_execute": lambda: r.xadd(
                 "jobs:test.execute", {"x": "1"}, minid="9999999999999"
+            ),
+            # XCLAIM only on job streams: never take over the ingestors' results entries.
+            "xclaim_results": lambda: r.xclaim(
+                "results", "ingestors", "probe", 0, ["0-1"], justid=True
             ),
         })
         out["denied"].pop("del_nonce")  # checked below with a key the worker set
@@ -396,6 +409,9 @@ _PATHS_PROBE = textwrap.dedent(
                 "workers", "probe", {"jobs:connector.validate": ">"}, count=1
             ),
             "xlen_jobs": lambda: r.xlen("jobs:connector.validate"),
+            "xclaim_jobs": lambda: r.xclaim(
+                "jobs:connector.validate", "workers", "probe", 0, ["0-1"], justid=True
+            ),
         })
     print(json.dumps(out))
     """
@@ -476,6 +492,7 @@ def test_job_cycle_runs_under_each_service_acl() -> None:
     w = c["worker"]
     assert w["jobs"] == {"ack1": "ok", "dead1": "ok", "ack2": "ok"}
     for path in (
+        "release",
         "post_result",
         "nonce",
         "charge_request",
@@ -516,3 +533,43 @@ def test_scheduler_redis_user_cannot_touch_switches_or_revocation_markers() -> N
         "noperm",
     )
     assert r["denied"] == dict.fromkeys(r["denied"], "noperm"), r["denied"]
+
+
+# Redis holds safety state the worker enforces (kill switches, revocation markers, cumulative
+# budgets, the nonce and grant stores), so it must survive a restart (review finding I4).
+def _redis_admin(*args: str) -> str:
+    _require("redis")
+    proc = subprocess.run(
+        [
+            "docker", "compose", "exec", "-T", "redis", "sh", "-c",
+            'REDISCLI_AUTH="$REDIS_ADMIN_PASSWORD" exec redis-cli --user admin "$@"', "sh", *args,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )  # fmt: skip
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    return proc.stdout
+
+
+def test_redis_persists_safety_state_with_aof() -> None:
+    def config(name: str) -> str:
+        return _redis_admin("CONFIG", "GET", name).split()[1]
+
+    assert config("appendonly") == "yes"
+    assert config("appendfsync") == "everysec"
+    assert config("dir") == "/data"
+    cid = subprocess.run(
+        ["docker", "compose", "ps", "-q", "redis"],
+        capture_output=True, text=True, timeout=60, check=True,
+    ).stdout.strip()  # fmt: skip
+    mounts = json.loads(
+        subprocess.run(
+            ["docker", "inspect", "-f", "{{json .Mounts}}", cid],
+            capture_output=True, text=True, timeout=60, check=True,
+        ).stdout
+    )  # fmt: skip
+    data = [m for m in mounts if m["Destination"] == "/data"]
+    assert data and data[0]["Type"] == "volume", mounts
+    assert data[0]["Name"].endswith("redisdata"), data

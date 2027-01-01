@@ -396,3 +396,39 @@ def test_run_forever_survives_unexpected_error_and_leaves_entry_pending(
     assert bad.job_id not in caplog.text
     pending = env.r.xpending("jobs:connector.validate", "workers")
     assert pending["pending"] == 1
+
+
+# ------------------------------------------------- refusals that never test the target (I2)
+
+
+def _minute_key(env: Env, job: Any) -> str:
+    minute = int(env.clock[0].timestamp()) // 60
+    return f"limits:ath:{job.authorisation_id}:minute:{minute}"
+
+
+def test_own_rate_limit_in_health_check_is_not_reported_as_unreachable(env: Env) -> None:
+    job = envelope(env, job_type="connector.health")
+    env.r.set(_minute_key(env, job), job.limits.rate_limit_per_minute)
+    enqueue(env, job)
+    res = run_once(env)
+    assert res is not None
+    assert (res.status, res.error_code) == ("failed", "authorisation_rate_limited")
+    assert res.result == {}
+    assert env.app.state.requests == []
+
+
+def test_own_budget_in_health_check_reports_limit_exceeded(env: Env) -> None:
+    job = envelope(env, job_type="connector.health")
+    env.r.set(f"limits:ath:{job.authorisation_id}:requests", job.limits.max_requests_total)
+    enqueue(env, job)
+    res = run_once(env)
+    assert res is not None
+    assert (res.status, res.error_code) == ("failed", "limit_exceeded")
+
+
+def test_global_killswitch_refuses_health_job_with_killswitch_code(env: Env) -> None:
+    env.r.set("killswitch:global", "1")
+    enqueue(env, envelope(env, job_type="connector.health"))
+    res = run_once(env)
+    assert res is not None and (res.status, res.error_code) == ("failed", "killswitch")
+    assert env.app.state.requests == []

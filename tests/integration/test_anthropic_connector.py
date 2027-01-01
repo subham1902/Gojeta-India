@@ -29,6 +29,7 @@ from gojeta.connectors.base.contract import (
     ConnectorTimeout,
     ConnectorUnsupported,
     GenerationParams,
+    LimitExceeded,
     LimitGuard,
     TargetNotAllowed,
     TestRequest,
@@ -651,3 +652,70 @@ def test_disconnect_is_a_noop(
 ) -> None:
     assert run(CONNECTOR.disconnect(make_ctx(fake_anthropic_http))) is None
     assert fake_anthropic_app.state.requests == []
+
+
+# ----------------------------------------------------------------- health fallback (I3, minor 8)
+
+
+def test_connector_validated_by_fallback_stays_healthy_without_models_endpoint() -> None:
+    app = make_app("no_models_endpoint")
+    http = client_for(app)
+    assert run(CONNECTOR.validate_connection(make_ctx(http))).ok
+    for _ in range(4):
+        health = run(CONNECTOR.health_check(make_ctx(http)))
+        assert health.status == "healthy", health
+        assert health.latency_ms is not None
+    gets = [r for r in app.state.requests if r[0] == "GET"]
+    posts = [r for r in app.state.requests if r[0] == "POST"]
+    assert len(gets) == len(posts) == 5  # every check: the GET, then the 1-token message
+
+
+def test_health_fallback_unknown_model_is_degraded() -> None:
+    app = make_app("no_models_endpoint")
+    cfg = AnthropicMessagesConfig(base_url=BASE, model="no-such-model")
+    health = run(CONNECTOR.health_check(make_ctx(client_for(app), config=cfg)))
+    assert (health.status, health.detail) == ("degraded", "model not accepted by the target")
+
+
+def test_health_fallback_bad_key_is_degraded_auth() -> None:
+    app = make_app("no_models_endpoint")
+    health = run(CONNECTOR.health_check(make_ctx(client_for(app), credential=b"wrong")))
+    assert (health.status, health.detail) == ("degraded", "authentication failed")
+
+
+def _usage_handler(get_status: int) -> Callable[[httpx.Request], httpx.Response]:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(get_status, json={})
+        return httpx.Response(
+            200,
+            json={"type": "message", "content": [{"type": "text", "text": "OK"}],
+                  "usage": {"input_tokens": 7, "output_tokens": 1}},
+        )  # fmt: skip
+
+    return handler
+
+
+@pytest.mark.parametrize("op", ["validate_connection", "health_check"])
+def test_fallback_message_tokens_are_charged(op: str) -> None:
+    ctx = make_ctx(mock_client(_usage_handler(404)))
+    run(getattr(CONNECTOR, op)(ctx))
+    assert ctx.limits.snapshot().tokens == 8
+
+
+def test_fallback_message_without_usage_charges_its_output_cap() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(405, json={})
+        return httpx.Response(200, json={"type": "message", "content": [], "usage": {}})
+
+    ctx = make_ctx(mock_client(handler))
+    assert run(CONNECTOR.validate_connection(ctx)).ok
+    assert ctx.limits.snapshot().tokens == 1
+
+
+def test_fallback_token_budget_is_enforced() -> None:
+    ctx = make_ctx(mock_client(_usage_handler(404)))
+    ctx = ConnectorContext(**{**ctx.__dict__, "limits": LimitGuard(100, 5)})
+    with pytest.raises(LimitExceeded):
+        run(CONNECTOR.health_check(ctx))

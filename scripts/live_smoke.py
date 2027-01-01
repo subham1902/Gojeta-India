@@ -18,6 +18,10 @@ non-JSON or differently shaped 401, a 2xx, any redirect). Redirects are never fo
 the API. Generation through a real model is not tested here.
 
 Output is one JSON object, also for invalid arguments (`mapped_error: "InvalidArguments"`).
+When no response arrives, `error_type` names the transport failure instead of the API's error
+type: `tls_verification_failed` (for example egress that re-signs TLS; `reachable` is true),
+`tls_handshake_failed`, `connect_failed`, `dns_failed`, `timeout`, `target_not_allowed` or
+`transport_error`.
 Response bodies are never printed beyond the parsed `error.type`. The exit code is 0 only on the
 pass condition.
 """
@@ -35,7 +39,14 @@ from typing import Any
 import httpx
 from pydantic import ValidationError
 
-from gojeta.common.net import HttpPolicy, SafeHttpClient
+from gojeta.common.net import HttpError, HttpPolicy, SafeHttpClient
+from gojeta.common.net.errors import (
+    HttpConnectError,
+    HttpDnsError,
+    HttpTimeoutError,
+    HttpTlsError,
+    TargetNotAllowedError,
+)
 from gojeta.common.net.safe_http import SafeResponse
 from gojeta.connectors.base.contract import (
     CancelToken,
@@ -81,8 +92,27 @@ class ProbeResult:
         return self.wire_ok and self.mapped_error == EXPECTED_MAPPING
 
     @classmethod
-    def unreachable(cls, mapped_error: str | None) -> "ProbeResult":
-        return cls(False, False, None, None, False, mapped_error)
+    def unreachable(
+        cls, mapped_error: str | None, error_type: str | None = None, *, reachable: bool = False
+    ) -> "ProbeResult":
+        return cls(reachable, False, None, error_type, False, mapped_error)
+
+    @classmethod
+    def transport_failure(cls, err: HttpError, mapped_error: str | None) -> "ProbeResult":
+        """No response: name the transport failure in `error_type` (a fixed category, never
+        the exception text). TLS failures mean the host accepted a TCP connection."""
+        if isinstance(err, HttpTlsError):
+            kind = "tls_verification_failed" if err.certificate else "tls_handshake_failed"
+            return cls.unreachable(mapped_error, kind, reachable=True)
+        if isinstance(err, TargetNotAllowedError):
+            return cls.unreachable(mapped_error, "target_not_allowed")
+        if isinstance(err, HttpDnsError):
+            return cls.unreachable(mapped_error, "dns_failed")
+        if isinstance(err, HttpConnectError):
+            return cls.unreachable(mapped_error, "connect_failed")
+        if isinstance(err, HttpTimeoutError):
+            return cls.unreachable(mapped_error, "timeout")
+        return cls.unreachable(mapped_error, "transport_error", reachable=True)
 
     def to_json(self) -> dict[str, Any]:
         return {**asdict(self), "passed": self.passed}
@@ -114,9 +144,14 @@ class _RecordingClient(SafeHttpClient):
     """Keeps every response so the probe can report wire facts the connector maps away."""
 
     responses: list[SafeResponse]
+    errors: list[HttpError]
 
     async def request(self, *args: Any, **kwargs: Any) -> SafeResponse:
-        resp = await super().request(*args, **kwargs)
+        try:
+            resp = await super().request(*args, **kwargs)
+        except HttpError as e:
+            self.errors.append(e)  # the connector maps it to a constant error; keep the kind
+            raise
         self.responses.append(resp)
         return resp
 
@@ -139,6 +174,7 @@ async def run_probe(
     )
     assert isinstance(client, _RecordingClient)
     client.responses = []
+    client.errors = []
     ctx = ConnectorContext(
         config=config,
         credential=None,
@@ -155,6 +191,8 @@ async def run_probe(
     except ConnectorError as e:
         mapped = type(e).__name__
     if not client.responses:
+        if client.errors:
+            return ProbeResult.transport_failure(client.errors[-1], mapped)
         return ProbeResult.unreachable(mapped)
     resp = client.responses[-1]
     result = classify_keyless_probe(resp.status_code, resp.headers, resp.content)

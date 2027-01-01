@@ -694,6 +694,12 @@ An opus review of this plan (19 Dec 2026) found 6 Critical and 16 Important issu
   - Grafana has no `:?` interpolation for its password (Compose interpolates every service even when the profile is off); instead its entrypoint refuses to start when the password is empty.
   - Prometheus and Grafana images are pinned (`prom/prometheus:v3.5.0`, `grafana/grafana:12.1.0`). CI checks `docker compose --profile observability config -q`; the Compose isolation test now also proves the worker's metrics port is closed on loopback and on the egress address.
 - `test.execute` jobs are defined in the protocol, but the worker answers them `unsupported_job_type` until M6.
+- Final-review fixes (branch `claude/m04-final-fixes`, see `.superpowers/sdd/M04-execution-skeleton/final-fix-report.md`):
+  - A discarded validate result whose connector is still `validating` (any reason but `superseded`) now moves the connector to `failed` with the discard code as `status_reason`, audited. This amends Task 6 ("connector unchanged") to honour the binding amendment that no connector is stuck in `validating`. An authorisation past `valid_until` gets its own code, `authorisation_expired`.
+  - Health results refused by a kill switch, a revocation marker or the authorisation's own scope, budget or per-minute rate (`authorisation_rate_limited`, new) are not health signals.
+  - `claim()` reads one job stream at a time (round robin) and hands back extra entries of a blocking multi-stream read with `XCLAIM … JUSTID` (worker ACL: `XCLAIM` on `jobs:*`).
+  - The api's `XADD` grant covers only `jobs:connector.validate` (plus the compose probe stream).
+  - Redis runs with AOF persistence in Compose; kill-switch runbook in `docs/operations/kill-switch.md`.
 
 ## Exit checklist (ROADMAP M4)
 - [x] Register, validate, activate and revoke work end to end through a real worker (Task 6 tests, Task 5 process test)

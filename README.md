@@ -52,7 +52,7 @@ docker compose up -d postgres redis
 python -m gojeta.cli db-bootstrap && alembic upgrade head   # from the host; services never get the owner URL
 docker compose up -d --build api worker ingestor scheduler
 ```
-The worker joins only the `queue` and `egress` networks and has no database settings, runs as uid 10001 with a read-only root filesystem, and has no capabilities. Ports bind to 127.0.0.1. Check the isolation with `GOJETA_COMPOSE_TEST=1 pytest -m compose tests/security/test_compose_isolation.py`; deployment requirements are in [docs/operations/worker-isolation.md](docs/operations/worker-isolation.md).
+The worker joins only the `queue` and `egress` networks and has no database settings, runs as uid 10001 with a read-only root filesystem, and has no capabilities. Ports bind to 127.0.0.1. Check the isolation with `GOJETA_COMPOSE_TEST=1 pytest -m compose tests/security/test_compose_isolation.py`; deployment requirements are in [docs/operations/worker-isolation.md](docs/operations/worker-isolation.md). Kill switches (set and clear with `redis-cli` as the Redis `admin` user) and Redis persistence: [docs/operations/kill-switch.md](docs/operations/kill-switch.md).
 
 Metrics: set `GOJETA_METRICS_TOKEN` to enable the API's `GET /metrics` (it answers 404 without one). The worker, ingestor and scheduler serve metrics only on the internal `queue` network. `docker compose --profile observability up -d` adds Prometheus and Grafana (set `GRAFANA_ADMIN_PASSWORD`; Grafana listens on 127.0.0.1:3000 with a provisioned "Gojeta overview" dashboard). See [docs/operations/observability.md](docs/operations/observability.md).
 

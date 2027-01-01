@@ -34,6 +34,13 @@ def _redis_for(url: str) -> redis.Redis:
     )
 
 
+@lru_cache(maxsize=8)
+def _queue_for(client: redis.Redis) -> RedisStreamsQueue:
+    """One queue per Redis client, so its consumer groups are created once per process rather
+    than with four XGROUP CREATE calls on every dispatching request."""
+    return RedisStreamsQueue(client)
+
+
 def get_redis() -> redis.Redis:
     """Shared Redis client (decoded strings). Tests override this dependency."""
     return _redis_for(get_settings().redis_url)
@@ -64,7 +71,7 @@ def get_dispatcher(
         try:
             return Dispatcher.from_settings(
                 get_settings(),
-                queue=RedisStreamsQueue(redis_client),
+                queue=_queue_for(redis_client),
                 store=store,
                 redis_client=redis_client,
             )

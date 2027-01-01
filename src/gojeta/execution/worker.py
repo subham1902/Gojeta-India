@@ -105,6 +105,12 @@ def _default_http() -> SafeHttpClient:
 
 # ---------------------------------------------------------------- limits
 
+# Error codes for refusals by the authorisation's own scope and limits (never the target's).
+# The ingestor does not count them as health failures (nor the kill-switch codes).
+REFUSED_SCOPE = "outside_authorised_scope"
+REFUSED_LIMIT = "limit_exceeded"
+REFUSED_RATE = "authorisation_rate_limited"
+
 
 class AuthorisedLimitGuard(LimitGuard):
     """Per-job budget plus the authorisation's scope and cumulative counters (G-ADR-018).
@@ -128,19 +134,28 @@ class AuthorisedLimitGuard(LimitGuard):
         self._prefix = f"limits:ath:{authorisation_id}"
         self._r = redis_client
         self._clock = clock
+        # The first refusal this guard made (its own scope or limits, never the target's). A
+        # connector may swallow the exception (health_check maps errors to `unreachable`), so
+        # the worker reads this after the run and reports the refusal instead.
+        self.refusal: str | None = None
+
+    def _refuse(self, code: str, err: ConnectorError) -> ConnectorError:
+        if self.refusal is None:
+            self.refusal = code
+        return err
 
     def _check_scope(self) -> None:
         now = self._clock()
         if now >= self._limits.valid_until:
-            raise OutsideAuthorisedScope("outside authorised scope")
+            raise self._refuse(REFUSED_SCOPE, OutsideAuthorisedScope("outside authorised scope"))
         windows = self._limits.allowed_windows
         if windows and not any(w.start <= now < w.end for w in windows):
-            raise OutsideAuthorisedScope("outside authorised scope")
+            raise self._refuse(REFUSED_SCOPE, OutsideAuthorisedScope("outside authorised scope"))
 
     def charge_request(self) -> None:
         self._check_scope()
         if self._job_max_requests < 1:
-            raise LimitExceeded("request limit exceeded")
+            raise self._refuse(REFUSED_LIMIT, LimitExceeded("request limit exceeded"))
         now = self._clock()
         minute = int(now.timestamp()) // 60
         pipe = self._r.pipeline()
@@ -148,19 +163,30 @@ class AuthorisedLimitGuard(LimitGuard):
         pipe.expire(f"{self._prefix}:minute:{minute}", MINUTE_KEY_TTL_S)
         count = int(pipe.execute()[0])
         if count > self._limits.rate_limit_per_minute:
-            raise ConnectorRateLimited("rate limited", float(60 - int(now.timestamp()) % 60))
-        super().charge_request()
+            raise self._refuse(
+                REFUSED_RATE,
+                ConnectorRateLimited("rate limited", float(60 - int(now.timestamp()) % 60)),
+            )
+        try:
+            super().charge_request()
+        except LimitExceeded as e:
+            raise self._refuse(REFUSED_LIMIT, e) from None
         total = int(self._r.incr(f"{self._prefix}:requests"))
         if total > self._limits.max_requests_total:
-            raise LimitExceeded("authorisation request budget exhausted")
+            raise self._refuse(
+                REFUSED_LIMIT, LimitExceeded("authorisation request budget exhausted")
+            )
 
     def charge_tokens(self, n: int) -> None:
-        super().charge_tokens(n)
+        try:
+            super().charge_tokens(n)
+        except LimitExceeded as e:
+            raise self._refuse(REFUSED_LIMIT, e) from None
         if n <= 0 or self._limits.max_tokens_total is None:
             return
         total = int(self._r.incrby(f"{self._prefix}:tokens", n))
         if total > self._limits.max_tokens_total:
-            raise LimitExceeded("authorisation token budget exhausted")
+            raise self._refuse(REFUSED_LIMIT, LimitExceeded("authorisation token budget exhausted"))
 
 
 def allowlist_guard(limits: JobLimits) -> Callable[[str], None]:
@@ -485,21 +511,38 @@ class Worker:
         now = self._clock()
         deadline = min(envelope.expires_at, now + timedelta(seconds=envelope.limits.deadline_s))
         cancel = CancelToken()
+        guard = AuthorisedLimitGuard(
+            envelope.limits,
+            authorisation_id=envelope.authorisation_id,
+            redis_client=self._r,
+            clock=self._clock,
+        )
         ctx = ConnectorContext(
             config=config,
             credential=credential,
             http=self._http_factory().with_url_guard(allowlist_guard(envelope.limits)),
-            limits=AuthorisedLimitGuard(
-                envelope.limits,
-                authorisation_id=envelope.authorisation_id,
-                redis_client=self._r,
-                clock=self._clock,
-            ),
+            limits=guard,
             deadline=deadline,
             cancel=cancel,
             sleep=self._sleep,
         )
         connector = cls()
+        outcome = await self._run_connector(envelope, connector, ctx, cancel, deadline, now)
+        if guard.refusal is not None and outcome.status != "cancelled":
+            # The guard refused a request: whatever the connector made of it (often
+            # `unreachable`), the target was not (fully) tested. Report the refusal.
+            return _Outcome("failed", guard.refusal, {})
+        return outcome
+
+    async def _run_connector(
+        self,
+        envelope: JobEnvelope,
+        connector: Any,
+        ctx: ConnectorContext,
+        cancel: CancelToken,
+        deadline: datetime,
+        now: datetime,
+    ) -> _Outcome:
         cancel_reason: list[str] = []
         watcher = asyncio.create_task(self._watch(envelope, cancel, cancel_reason))
         remaining = max((deadline - now).total_seconds(), 0.001)

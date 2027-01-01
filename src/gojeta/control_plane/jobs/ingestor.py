@@ -11,10 +11,16 @@ Every result is untrusted (a compromised worker can write to `results`). It is a
 - the row is still `issued` (else acked as a duplicate: ingestion is idempotent).
 
 Then, under row locks on the job and the connector, a revoked connector, a revoked or expired
-authorisation, a superseded validate job or an invalid lifecycle transition discards the job and
-leaves the connector unchanged. Otherwise the lifecycle event is applied and audited as the
+authorisation, a superseded validate job or an invalid lifecycle transition discards the job. A
+discarded validate job whose connector is still `validating` (any reason but `superseded`) moves
+the connector to `failed` with the discard code as `status_reason`, audited, in the same
+transaction: no connector is ever stranded in `validating`. Otherwise the connector is unchanged. Otherwise the lifecycle event is applied and audited as the
 `ingestor` service. Each loop first runs the expiry sweep over `issued` jobs that are more than 60 s
 past `expires_at` (`failed`/`expired_no_result`, then the failure event).
+
+A health result is a signal about the target only if the worker actually tested the target:
+`cancelled` results and failed results with a code in `NOT_HEALTH_SIGNALS` (kill switches,
+revocation markers, the authorisation's own scope, budget or rate) leave the connector untouched.
 
 Nothing from a result body is logged. Reasons written to `status_reason` are reduced to a short
 identifier alphabet.
@@ -54,6 +60,21 @@ from gojeta.control_plane.db import system_transaction, tenant_transaction
 logger = logging.getLogger("gojeta.control_plane.ingestor")
 
 HEALTH_FAILURE_THRESHOLD = 3
+# Failed health results that never tested the target: an operator kill switch (global or
+# connector), a revocation marker (possibly stale), or the authorisation's own scope, budget or
+# per-minute rate. They are not health signals: the job row keeps the code, the connector's
+# failure count, status and last_health are untouched, and nothing is audited (a global kill
+# switch would otherwise write one audit row per tenant).
+NOT_HEALTH_SIGNALS = frozenset(
+    {
+        "killswitch",
+        "connector_revoked",
+        "authorisation_revoked",
+        "limit_exceeded",
+        "authorisation_rate_limited",
+        "outside_authorised_scope",
+    }
+)
 MAX_RESULT_DELIVERIES = 3
 _ORG_ID = re.compile(r"org_[0-9A-HJKMNP-TV-Z]{26}")
 _JOB_ID = re.compile(r"job_[0-9A-HJKMNP-TV-Z]{26}")
@@ -202,6 +223,7 @@ class ResultIngestor:
                 except (ValueError, ValidationError, TypeError):
                     return "invalid_result"
             ctx = service_context(org, "ingestor")
+            connector = None
             try:
                 connector = self._lock_connector(conn, org, job.connector_id)
                 self._check_scope(conn, org, job, connector, now)
@@ -213,6 +235,7 @@ class ResultIngestor:
                     raise _Discard("unsupported_job_type")
             except _Discard as d:
                 self._finish(conn, job.id, org, "discarded", d.code, None)
+                self._fail_stranded_validation(conn, ctx, job, connector, d.code)
                 self.metrics[f"discarded:{d.code}"] += 1
                 return "discarded"
             except InvalidTransition:
@@ -249,10 +272,37 @@ class ResultIngestor:
             ),
             {"a": job.authorisation_id, "o": org},
         ).first()
-        if auth is None or auth.status != "active" or auth.valid_until <= now:
+        if auth is None or auth.status != "active":
             raise _Discard("authorisation_revoked")
+        if auth.valid_until <= now:
+            raise _Discard("authorisation_expired")
         if job.job_type == "connector.validate" and _superseded(conn, org, job):
             raise _Discard("superseded")
+
+    def _fail_stranded_validation(
+        self, conn: Connection, ctx: RequestContext, job: Any, connector: Any, code: str
+    ) -> None:
+        """A discarded validate result must never leave its connector in `validating`: nothing
+        else would move it (the job is no longer `issued`, so the sweep skips it). Only a
+        superseded job leaves the connector alone, because the newer job still decides."""
+        if (
+            connector is None
+            or job.job_type != "connector.validate"
+            or code == "superseded"
+            or Status(connector.status) is not Status.validating
+        ):
+            return
+        new = next_status(Status.validating, Event.job_failed)
+        conn.execute(
+            text(
+                "UPDATE connectors SET status = :s, status_reason = :r, updated_at = now()"
+                " WHERE id = :c AND organisation_id = :o"
+            ),
+            {"s": new.value, "r": code, "c": connector.id, "o": ctx.organisation_id},
+        )
+        self._audit(
+            conn, ctx, "connector.validation_failed", connector.id, "error", job.id, reason=code
+        )
 
     # -- validate ---------------------------------------------------------------------------
     def _apply_validate(
@@ -327,6 +377,9 @@ class ResultIngestor:
             raise InvalidTransition
         if result.status == "cancelled":
             return  # not a health signal either way
+        if result.status == "failed" and result.error_code in NOT_HEALTH_SIGNALS:
+            self.metrics[f"health_skipped:{result.error_code}"] += 1
+            return
         if isinstance(body, HealthResult) and body.health.status == "healthy":
             new = next_status(current, Event.health_ok)
             conn.execute(

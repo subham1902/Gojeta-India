@@ -1,6 +1,7 @@
 """End-to-end connector lifecycle (M4 Task 6): API -> dispatcher -> worker -> ingestor."""
 
 import threading
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -21,6 +22,9 @@ from lifecycle_factory import (
 from worker_factory import run_once
 
 from gojeta.common import metrics
+from gojeta.common.ids import new_id
+from gojeta.control_plane.jobs import ingestor as ingestor_module
+from gojeta.control_plane.jobs.ingestor import HEALTH_FAILURE_THRESHOLD
 
 # ---------------------------------------------------------------- end to end
 
@@ -81,25 +85,88 @@ def test_ingestor_is_idempotent_and_ignores_results_for_revoked(world: World) ->
     assert stream_results(world) == []
 
 
+def _validation_failed_audits(w: World, cid: str) -> list[Any]:
+    return w.sql(
+        "SELECT actor_id, details->>'reason' FROM audit_events"
+        " WHERE action = 'connector.validation_failed' AND resource_id = :c",
+        c=cid,
+    )
+
+
 def test_job_for_revoked_authorisation_is_rejected(world: World) -> None:
     cid, aid = setup_connector(world)
     validate(world, cid)
     assert run_once(world.env) is not None
     r = world.post(f"/v1/authorisations/{aid}/revoke", json={"reason": "engagement ended"})
     assert r.status_code == 200, r.text
-    # In-flight result: discarded, connector unchanged.
+    # In-flight result: discarded, and the connector leaves `validating` (never stuck there).
     assert world.ingestor.ingest_once(10) == 1
     (job,) = world.jobs(cid)
     assert (job.status, job.error_code) == ("discarded", "authorisation_revoked")
-    assert world.get(cid)["status"] == "validating"
+    c = world.get(cid)
+    assert (c["status"], c["status_reason"]) == ("failed", "authorisation_revoked")
+    assert [tuple(a) for a in _validation_failed_audits(world, cid)] == [
+        ("ingestor", "authorisation_revoked")
+    ]
     # Dispatch side: no covering authorisation any more, so validate issues nothing.
-    world.sql(
-        "UPDATE connectors SET status = 'failed' WHERE id = :c",
-        c=cid,
-    )
     r = world.post(f"/v1/connectors/{cid}/validate")
     assert r.status_code == 403, r.text
     assert len(world.jobs(cid)) == 1
+
+
+def test_authorisation_expired_mid_validation_fails_connector(world: World) -> None:
+    cid, _ = setup_connector(world)
+    validate(world, cid)
+    assert run_once(world.env) is not None
+    # The result lands after the authorisation's valid_until (7 days out).
+    world.ingestor.clock = lambda: datetime.now(UTC) + timedelta(days=8)
+    assert world.ingestor.ingest_once(10) == 1
+    (job,) = world.jobs(cid)
+    assert (job.status, job.error_code) == ("discarded", "authorisation_expired")
+    c = world.get(cid)
+    assert (c["status"], c["status_reason"]) == ("failed", "authorisation_expired")
+    assert [tuple(a) for a in _validation_failed_audits(world, cid)] == [
+        ("ingestor", "authorisation_expired")
+    ]
+
+
+def test_unknown_connector_type_fails_validating_connector(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cid, _ = setup_connector(world)
+    validate(world, cid)
+    assert run_once(world.env) is not None
+
+    def missing(*_a: object, **_k: object) -> None:
+        raise KeyError("gone")
+
+    monkeypatch.setattr(ingestor_module.registry, "get", missing)
+    assert world.ingestor.ingest_once(10) == 1
+    (job,) = world.jobs(cid)
+    assert (job.status, job.error_code) == ("discarded", "unsupported_connector_type")
+    c = world.get(cid)
+    assert (c["status"], c["status_reason"]) == ("failed", "unsupported_connector_type")
+    assert len(_validation_failed_audits(world, cid)) == 1
+
+
+def test_superseded_validate_result_leaves_newer_job_in_charge(world: World) -> None:
+    cid, _ = setup_connector(world)
+    validate(world, cid)
+    (old,) = world.jobs(cid)
+    # A newer validate job for the same connector (re-validate while in flight).
+    world.sql(
+        "INSERT INTO connector_jobs (id, organisation_id, connector_id, job_type,"
+        " authorisation_id, authorisation_sha256, status, issued_at, expires_at)"
+        " SELECT :n, organisation_id, connector_id, job_type, authorisation_id,"
+        " authorisation_sha256, 'issued', issued_at + interval '1 second', expires_at"
+        " FROM connector_jobs WHERE id = :j",
+        n=new_id("job"),
+        j=old.id,
+    )
+    post_result(world, old.id, "connector.validate", status="failed", error_code="x")
+    assert world.ingestor.ingest_once(10) == 1
+    assert world.jobs(cid)[0].error_code == "superseded"
+    assert world.get(cid)["status"] == "validating"  # the newer job (or its sweep) decides
 
 
 def test_result_with_wrong_org_is_dropped(world: World, mint_org: MintOrg) -> None:
@@ -226,6 +293,63 @@ def test_three_failed_health_checks_degrade_then_recover(world: World) -> None:
         r[0] for r in world.sql("SELECT action FROM audit_events WHERE resource_id = :c", c=cid)
     }
     assert {"connector.health_degraded", "connector.health_recovered"} <= actions
+
+
+def test_global_kill_switch_health_refusals_do_not_degrade(world: World) -> None:
+    cid, aid = setup_connector(world)
+    activate(world, cid)
+    before = world.get(cid)
+    for _ in range(HEALTH_FAILURE_THRESHOLD + 2):
+        post_result(world, issue_health_job(world, cid, aid), "connector.health",
+                    status="failed", error_code="killswitch")  # fmt: skip
+        world.ingestor.ingest_once(10)
+    c = world.get(cid)
+    assert (c["status"], c["status_reason"], c["consecutive_health_failures"]) == (
+        "active",
+        None,
+        0,
+    )
+    assert c["last_health"] == before["last_health"]
+    assert world.ingestor.metrics["health_skipped:killswitch"] == HEALTH_FAILURE_THRESHOLD + 2
+    health_audits = world.sql(
+        "SELECT action FROM audit_events WHERE resource_id = :c AND action LIKE 'connector.health%'",
+        c=cid,
+    )
+    assert health_audits == []
+    jobs = [j for j in world.jobs(cid) if j.job_type == "connector.health"]
+    assert {(j.status, j.error_code) for j in jobs} == {("failed", "killswitch")}
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "limit_exceeded",
+        "authorisation_rate_limited",
+        "outside_authorised_scope",
+        "connector_revoked",  # stale marker: the database row is still active
+        "authorisation_revoked",
+    ],
+)
+def test_refusals_of_the_authorisation_itself_do_not_degrade(world: World, code: str) -> None:
+    cid, aid = setup_connector(world)
+    activate(world, cid)
+    for _ in range(HEALTH_FAILURE_THRESHOLD):
+        post_result(world, issue_health_job(world, cid, aid), "connector.health",
+                    status="failed", error_code=code)  # fmt: skip
+        world.ingestor.ingest_once(10)
+    c = world.get(cid)
+    assert (c["status"], c["consecutive_health_failures"]) == ("active", 0)
+
+
+def test_refusal_does_not_reset_a_real_failure_count(world: World) -> None:
+    cid, aid = setup_connector(world)
+    activate(world, cid)
+    post_result(world, issue_health_job(world, cid, aid), "connector.health", result=unreachable())
+    world.ingestor.ingest_once(10)
+    post_result(world, issue_health_job(world, cid, aid), "connector.health",
+                status="failed", error_code="limit_exceeded")  # fmt: skip
+    world.ingestor.ingest_once(10)
+    assert world.get(cid)["consecutive_health_failures"] == 1
 
 
 def test_health_result_after_suspend_is_discarded(world: World) -> None:
