@@ -636,9 +636,9 @@ An opus review of this plan (19 Dec 2026) found 6 Critical and 16 Important issu
 **Files:**
 - Modify: `README.md` (the stack, the worker, the live smoke script, metrics), `docs/plan/STATUS.md` (M4 `in review`, test count, open issues; the M3 open issue on failed-read audits is closed by `resolve_credential`), `docs/plan/ROADMAP.md` (mark M4; note the G-ADR-024 path deviations), `docs/adr/README.md` (G-ADR-024, G-ADR-025), `docs/adr/G-ADR-019.md` (the queue row now points to G-ADR-024), this plan (tick boxes, Deviations)
 
-- [ ] **Step 1: Docs** as listed.
-- [ ] **Step 2: Gates:** `ruff check . && ruff format --check . && mypy && lint-imports && GOJETA_REQUIRE_DB=1 pytest -q`, the alembic up, down and up round trip (head 0007), the web gates, OpenAPI regenerated and the drift test passing, and the compose isolation test.
-- [ ] **Step 3: Commit** `M4.10: docs and status`
+- [x] **Step 1: Docs** as listed.
+- [x] **Step 2: Gates:** `ruff check . && ruff format --check . && mypy && lint-imports && GOJETA_REQUIRE_DB=1 pytest -q`, the alembic up, down and up round trip (head 0007), the web gates, OpenAPI regenerated and the drift test passing, and the compose isolation test.
+- [x] **Step 3: Commit** `M4.10: docs and status`
 
 ---
 
@@ -701,5 +701,5 @@ An opus review of this plan (19 Dec 2026) found 6 Critical and 16 Important issu
 - [x] The worker cannot reach Postgres (by name, gateway or host), cannot run privileged Redis commands, and is refused the metadata IP by SafeHttpClient; it runs non-root with a read-only filesystem (`test_compose_isolation.py` in CI). Raw-socket metadata blocking is documented as a deployment control.
 - [x] No secret appears in API responses, logs, job results, dead letters or metrics (planted-secret tests in Tasks 4, 5 and 9; `test_metrics_labels_are_bounded_and_tenant_free`)
 - [ ] An Anthropic connector passes the contract suite, and the keyless live probe exists, is excluded from CI and, where the owner allows it, has been run with its real output in the PR (Task 8: contract suite and exclusion done, `tests/contract`, `tests/unit/test_live_smoke.py`; live run waits for the owner)
-- [ ] Alembic up, down and up with head 0007; OpenAPI regenerated
+- [x] Alembic up, down and up with head 0007; OpenAPI regenerated (unchanged since task 4: `/metrics` is excluded from the schema; `tests/contract/test_openapi_snapshot.py` passes)
 - [ ] All quality gates pass in CI, and the PR lists each criterion with its proof
