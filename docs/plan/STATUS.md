@@ -8,8 +8,8 @@ Update this file in every PR. Status values: `done`, `in progress`, `next`, `pla
 | M1 | Repo hardening and enforced boundaries | done | none (recorded in ROADMAP) | #1 |
 | M2 | Tenancy kernel | done | [M02-tenancy-kernel.md](milestones/M02-tenancy-kernel.md) | #1, #2 |
 | M3 | Connector contract, secrets, safe egress, LLM connector | **done** (secret-storage decision recorded in [G-ADR-023](../adr/G-ADR-023.md)) | [M03-connectors-secrets-egress.md](milestones/M03-connectors-secrets-egress.md) | [#8](https://github.com/subham1902/Gojeta-India/pull/8) (plan), [#9](https://github.com/subham1902/Gojeta-India/pull/9) (implementation) |
-| M4 | Execution skeleton, authorisations, connector lifecycle | **in review**: all 10 tasks done; final whole-branch review findings fixed on `claude/m04-final-fixes` (not yet merged); one exit item waits on the owner (the live Anthropic probe run from a host with direct egress). Queue decided: [G-ADR-024](../adr/G-ADR-024.md) | [M04-execution-skeleton.md](milestones/M04-execution-skeleton.md) | [#10](https://github.com/subham1902/gojeta-india/pull/10) |
-| M5 | Unified AI system registry | planned | to be written | |
+| M4 | Execution skeleton, authorisations, connector lifecycle | **done** (merged 1 Jan 2027 on the owner's go-ahead; one exit item still open: the keyless live Anthropic probe needs one run from a host with direct egress). Queue decided: [G-ADR-024](../adr/G-ADR-024.md) | [M04-execution-skeleton.md](milestones/M04-execution-skeleton.md) | [#10](https://github.com/subham1902/Gojeta-India/pull/10), #25, #26, #27 |
+| M5 | Unified AI system registry | **next** | to be written | |
 | M6 | Assessments and execution engine | planned (needs G-ADR-022 decided) | to be written | |
 | M7 | Findings, evidence, reports: Slice A | planned (needs object-storage decision) | to be written | |
 | M8 | Identity, RBAC, operator access, workbench | planned (needs identity-provider decision) | to be written | |
