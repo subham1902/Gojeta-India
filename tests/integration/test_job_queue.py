@@ -268,3 +268,83 @@ def test_dropped_results_are_not_reported_without_a_callback(redis_client: redis
     redis_client.xadd("results", {"data": "x"})
     assert q.read_results("i1", block_ms=50) == []  # still dropped, never loops
     assert redis_client.xlen("results") == 0
+
+
+# ---------------------------------------------------------------- multi-stream claims (I1)
+
+
+def test_claim_returns_entries_from_two_streams_in_consecutive_claims(
+    redis_client: redis.Redis,
+) -> None:
+    q = RedisStreamsQueue(redis_client)
+    _enqueue(q, "job_a", "connector.validate")
+    _enqueue(q, "job_b", "connector.health")
+    first = q.claim("w1", block_ms=50)
+    second = q.claim("w1", block_ms=50)
+    assert first is not None and second is not None
+    assert {first.job_id, second.job_id} == {"job_a", "job_b"}
+    assert (first.delivery_count, second.delivery_count) == (1, 1)
+    q.ack(first)
+    q.ack(second)
+    for stream in ("jobs:connector.validate", "jobs:connector.health"):
+        assert redis_client.xpending(stream, "workers")["pending"] == 0
+    assert q.claim("w1", block_ms=50) is None
+
+
+def test_claim_never_holds_an_entry_it_does_not_return(redis_client: redis.Redis) -> None:
+    q = RedisStreamsQueue(redis_client)
+    _enqueue(q, "job_a", "connector.validate")
+    _enqueue(q, "job_b", "connector.health")
+    claimed = q.claim("w1", block_ms=50)
+    assert claimed is not None
+    pending = sum(
+        redis_client.xpending(s, "workers")["pending"]
+        for s in ("jobs:connector.validate", "jobs:connector.health")
+    )
+    assert pending == 1  # only the entry handed out is in w1's PEL
+    # A different worker gets the other entry at once, as a first delivery.
+    other = q.claim("w2", block_ms=50)
+    assert other is not None and other.job_id != claimed.job_id
+    assert other.delivery_count == 1
+
+
+def test_claim_is_fair_across_streams_with_backlogs(redis_client: redis.Redis) -> None:
+    q = RedisStreamsQueue(redis_client)
+    for n in range(3):
+        _enqueue(q, f"job_v{n}", "connector.validate")
+        _enqueue(q, f"job_h{n}", "connector.health")
+    types = []
+    for _ in range(4):
+        c = q.claim("w1", block_ms=50)
+        assert c is not None
+        types.append(c.job_type)
+        q.ack(c)
+    assert types.count("connector.validate") == 2
+    assert types.count("connector.health") == 2
+
+
+def test_entries_arriving_together_while_blocked_are_all_delivered(
+    redis_client: redis.Redis,
+) -> None:
+    import threading
+
+    q = RedisStreamsQueue(redis_client)
+    q.claim("w0", block_ms=1)  # create the groups
+
+    def add_both() -> None:
+        time.sleep(0.2)
+        pipe = redis_client.pipeline(transaction=True)
+        for job_id, stream in (("job_a", "jobs:connector.validate"),
+                               ("job_b", "jobs:connector.health")):  # fmt: skip
+            pipe.xadd(stream, {"data": _signed().model_dump_json(), "job_id": job_id,
+                               "job_type": stream[5:], "organisation_id": "org_1"})  # fmt: skip
+        pipe.execute()
+
+    t = threading.Thread(target=add_both)
+    t.start()
+    first = q.claim("w1", block_ms=3000)
+    t.join()
+    assert first is not None and first.delivery_count == 1
+    second = q.claim("w2", block_ms=50)
+    assert second is not None and second.job_id != first.job_id
+    assert second.delivery_count == 1

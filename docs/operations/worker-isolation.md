@@ -18,7 +18,7 @@ Every service user also has `+ping +client|setinfo +client|setname` and no chann
 
 | User | Root keys and commands | Selectors |
 |---|---|---|
-| `worker` | `~jobs:* ~results`: `XGROUP CREATE`, `XAUTOCLAIM`, `XREADGROUP`, `XACK`, `XDEL`, `XPENDING`, `XLEN`; `MULTI`/`EXEC`/`DISCARD` | `(~results ~jobs:dead XADD)`, `(~nonce:* ~grant:* SET GET)`, `(~limits:* GET INCR INCRBY DECR EXPIRE EVAL)`, `(%R~killswitch:* %R~revoked:* GET MGET)` (read-only) |
+| `worker` | `~jobs:* ~results`: `XGROUP CREATE`, `XAUTOCLAIM`, `XREADGROUP`, `XACK`, `XDEL`, `XPENDING`, `XLEN`; `MULTI`/`EXEC`/`DISCARD` | `(~results ~jobs:dead XADD)`, `(~jobs:* XCLAIM)` (hands back extra entries of a multi-stream read), `(~nonce:* ~grant:* SET GET)`, `(~limits:* GET INCR INCRBY DECR EXPIRE EVAL)`, `(%R~killswitch:* %R~revoked:* GET MGET)` (read-only) |
 | `ingestor` | `~results`: `XGROUP CREATE`, `XAUTOCLAIM`, `XREADGROUP`, `XACK`, `XDEL`, `XPENDING`, `XLEN`; `MULTI`/`EXEC`/`DISCARD` | `(~jobs:* XGROUP CREATE)`: on job streams only the group creation of `_ensure_groups` |
 | `api` | `~jobs:* ~results`: `XGROUP CREATE`, `XLEN` | `(~jobs:connector.validate ~jobs:connector.health ~jobs:test.execute ~jobs:compose-probe XADD)`, `(~killswitch:* ~revoked:* SET)`, `(~killswitch:connector:* GET DEL EVAL)` for the dispatcher's clear-suspend script |
 | `scheduler` | `~jobs:* ~results`: `XGROUP CREATE`, `XLEN` | `(~jobs:connector.health ~jobs:compose-probe XADD)`; no kill-switch or revocation access |

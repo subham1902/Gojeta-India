@@ -317,6 +317,11 @@ _PATHS_PROBE = textwrap.dedent(
             if suffix in wanted:
                 jobs[suffix] = status
         out["jobs"] = jobs
+        # claim() hands back extra entries of a multi-stream read with XCLAIM (JUSTID).
+        out["release"] = attempt(lambda: r.xclaim(
+            q._job_stream(PROBE), q.WORKER_GROUP, f"probe-{run}", 0, ["0-1"],
+            idle=1, retrycount=0, justid=True,
+        ))
         res = JobResult(
             job_id=f"job_{run}_result", status="failed", error_code="compose_probe", result={},
             runner_identity="compose-probe", runner_version="0", started_at=now, finished_at=now,
@@ -355,6 +360,10 @@ _PATHS_PROBE = textwrap.dedent(
             "xadd_trim_health": lambda: r.xadd("jobs:connector.health", {"x": "1"}, maxlen=0),
             "xadd_minid_test_execute": lambda: r.xadd(
                 "jobs:test.execute", {"x": "1"}, minid="9999999999999"
+            ),
+            # XCLAIM only on job streams: never take over the ingestors' results entries.
+            "xclaim_results": lambda: r.xclaim(
+                "results", "ingestors", "probe", 0, ["0-1"], justid=True
             ),
         })
         out["denied"].pop("del_nonce")  # checked below with a key the worker set
@@ -396,6 +405,9 @@ _PATHS_PROBE = textwrap.dedent(
                 "workers", "probe", {"jobs:connector.validate": ">"}, count=1
             ),
             "xlen_jobs": lambda: r.xlen("jobs:connector.validate"),
+            "xclaim_jobs": lambda: r.xclaim(
+                "jobs:connector.validate", "workers", "probe", 0, ["0-1"], justid=True
+            ),
         })
     print(json.dumps(out))
     """
@@ -476,6 +488,7 @@ def test_job_cycle_runs_under_each_service_acl() -> None:
     w = c["worker"]
     assert w["jobs"] == {"ack1": "ok", "dead1": "ok", "ack2": "ok"}
     for path in (
+        "release",
         "post_result",
         "nonce",
         "charge_request",

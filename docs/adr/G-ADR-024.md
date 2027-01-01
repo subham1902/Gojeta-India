@@ -9,8 +9,9 @@ M4 moves connector validation and health checks into an isolated worker that rec
 1. **Queue:** Redis Streams behind the `JobQueue` protocol, exactly as ROADMAP §3 M4 specifies:
    - streams `jobs:{job_type}`, consumer group `workers`
    - `XAUTOCLAIM` after 5 min idle, max 3 deliveries, then the dead-letter stream `jobs:dead`
+   - a claim reads new entries one stream at a time, round robin across job types (`XREADGROUP` applies `COUNT` per stream, so one read over several streams could deliver an entry from each while a claim hands out only one). Only when every stream is empty does it block on all of them; any extra entry that wake-up delivers is handed back at once with `XCLAIM … IDLE <idle> RETRYCOUNT 0 JUSTID`, so the next claim by any worker reclaims it as a first delivery. No job is held in process memory.
    - results on the stream `results`
-   - nonces recorded with `SET nonce:{nonce} 1 NX EX <ttl>`
+   - nonces recorded with `SET nonce:{nonce} "{stream}:{entry_id}" NX EX <ttl>`. The value names the stream entry that first carried the nonce, so the worker can tell a redelivery of the same entry (the worker died mid-job: terminal `worker_lost` result) from a different entry reusing the nonce (a replay: dead-lettered with no result).
 2. **Placement (deviation from ROADMAP's module path):** the job protocol (models, canonical JSON, Ed25519 signing and verification, credential grants) and the queue live in `gojeta.common.jobs`.
    - That package imports nothing else from `gojeta`, so the existing "common imports nothing else" contract keeps it pure.
    - The control plane, the worker (`gojeta.execution.worker`) and the later runner (M13) all import it from there.

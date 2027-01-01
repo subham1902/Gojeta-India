@@ -23,6 +23,7 @@ user scheduler on #@SCHEDULER@ resetchannels -@all +ping +client|setinfo +client
 user ingestor on #@INGESTOR@ resetchannels -@all +ping +client|setinfo +client|setname +multi +exec +discard ~results +xgroup|create +xautoclaim +xreadgroup +xack +xdel +xpending +xlen (~jobs:* +xgroup|create)
 # Worker: consume jobs; post results and dead letters (XADD only on results and jobs:dead, so
 # XADD MAXLEN/MINID cannot empty a job stream); MULTI/EXEC for the ack, dead-letter and
-# rate-limit pipelines; single-use markers; limit counters (and their Lua); kill-switch and
+# rate-limit pipelines; XCLAIM on job streams only (claim() hands back entries a multi-stream
+# read delivered but it will not process); single-use markers; limit counters (and their Lua); kill-switch and
 # revocation keys read-only (%R). No DEL, KEYS, CONFIG or FLUSH*, also not from Lua.
-user worker on #@WORKER@ resetchannels -@all +ping +client|setinfo +client|setname +multi +exec +discard ~jobs:* ~results +xgroup|create +xautoclaim +xreadgroup +xack +xdel +xpending +xlen (~results ~jobs:dead +xadd) (~nonce:* ~grant:* +set +get) (~limits:* +get +incr +incrby +decr +expire +eval) (%R~killswitch:* %R~revoked:* +get +mget)
+user worker on #@WORKER@ resetchannels -@all +ping +client|setinfo +client|setname +multi +exec +discard ~jobs:* ~results +xgroup|create +xautoclaim +xreadgroup +xack +xdel +xpending +xlen (~results ~jobs:dead +xadd) (~jobs:* +xclaim) (~nonce:* ~grant:* +set +get) (~limits:* +get +incr +incrby +decr +expire +eval) (%R~killswitch:* %R~revoked:* +get +mget)

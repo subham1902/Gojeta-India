@@ -91,6 +91,7 @@ class RedisStreamsQueue:
         self._idle_ms = idle_ms
         self._max_deliveries = max_deliveries
         self._ready = False
+        self._rotate = 0  # where the new-entry pass starts (ordering only, holds no job)
 
     @classmethod
     def from_url(
@@ -169,17 +170,63 @@ class RedisStreamsQueue:
                 claimed = self._build(stream, entry_id, count, fields)
                 if claimed is not None:
                     return claimed
-        # 2. New entries.
-        streams = {_job_stream(t): ">" for t in JOB_TYPES}
+        # 2. New entries, one stream at a time from a rotating start (fair across job types).
+        # XREADGROUP's COUNT applies per stream, so a read over several streams can deliver one
+        # entry from each while claim() hands out only one.
+        order = self._rotation()
+        for stream in order:
+            resp = self._r.xreadgroup(WORKER_GROUP, consumer, {stream: ">"}, count=1)
+            for _stream, messages in resp or []:
+                for entry_id, fields in messages:
+                    claimed = self._build(stream, entry_id, 1, fields)
+                    if claimed is not None:
+                        self._served(stream)
+                        return claimed
+        # 3. Every stream was empty: block on all of them. A wake-up can still deliver entries
+        # from several streams at once; every entry after the one handed out is released at
+        # once (see _release), so nothing sits undelivered in this consumer's PEL.
         resp = self._r.xreadgroup(
-            WORKER_GROUP, consumer, streams, count=1, block=min(max(block_ms, 1), MAX_BLOCK_MS)
+            WORKER_GROUP,
+            consumer,
+            {s: ">" for s in order},
+            count=1,
+            block=min(max(block_ms, 1), MAX_BLOCK_MS),
         )
+        out: ClaimedJob | None = None
         for stream, messages in resp or []:
             for entry_id, fields in messages:
-                claimed = self._build(stream, entry_id, 1, fields)
-                if claimed is not None:
-                    return claimed
-        return None
+                if out is None:
+                    out = self._build(stream, entry_id, 1, fields)
+                    if out is not None:
+                        self._served(stream)
+                else:
+                    self._release(stream, consumer, entry_id)
+        return out
+
+    def _rotation(self) -> list[str]:
+        """Job streams starting just after the one served last (round robin)."""
+        streams = [_job_stream(t) for t in JOB_TYPES]
+        start = self._rotate % len(streams)
+        return streams[start:] + streams[:start]
+
+    def _served(self, stream: str) -> None:
+        self._rotate = [_job_stream(t) for t in JOB_TYPES].index(stream) + 1
+
+    def _release(self, stream: str, consumer: str, entry_id: str) -> None:
+        """Hand back an entry this consumer read but will not process: mark it idle for
+        ``idle_ms`` with a delivery count of 0 (JUSTID does not increment it), so the next
+        ``claim()`` by any worker reclaims it at once (step 1) as a first delivery. No job is
+        kept in process memory, so a shutdown loses nothing."""
+        self._r.xclaim(
+            stream,
+            WORKER_GROUP,
+            consumer,
+            0,
+            [entry_id],
+            idle=self._idle_ms,
+            retrycount=0,
+            justid=True,
+        )
 
     def _build(
         self, stream: str, entry_id: str, count: int, fields: dict[str, str]
