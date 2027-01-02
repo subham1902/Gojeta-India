@@ -41,6 +41,8 @@ os.environ.setdefault("GOJETA_APP_DB_PASSWORD", "app-local-only")
 os.environ.setdefault("GOJETA_LOG_JSON", "false")  # keep pytest caplog handlers in place
 os.environ.setdefault("GOJETA_RATE_LIMIT_PER_MINUTE", "100000")
 os.environ.setdefault("GOJETA_AUTH_RATE_LIMIT_PER_MINUTE", "100000")
+os.environ.setdefault("GOJETA_CANARY_KEY", "canary-test-key-not-a-secret")
+os.environ.setdefault("GOJETA_CANARY_BASE_URL", "https://canary.test")
 # Evidence objects go to a throwaway directory; the report key is a fixed test-only seed.
 os.environ.setdefault("GOJETA_OBJECT_STORE_PATH", tempfile.mkdtemp(prefix="gojeta-objects-"))
 os.environ.setdefault(

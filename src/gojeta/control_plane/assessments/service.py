@@ -20,6 +20,8 @@ from typing import Any
 from sqlalchemy import Connection, text
 
 from gojeta.assurance.library import TestCaseDef
+from gojeta.common.canary import canary_token
+from gojeta.common.config import get_settings
 from gojeta.common.errors import ApiError, ErrorCode
 from gojeta.common.ids import new_id
 from gojeta.common.jobs.protocol import new_nonce
@@ -54,6 +56,29 @@ from gojeta.control_plane.jobs.dispatcher import PendingJob
 REVOKED_KEY_TTL_S = 25200
 TEST_JOB_TTL = timedelta(hours=1)
 RETRY_ALLOWANCE = 4  # requests per trial: one plus up to three retries (with_retries)
+
+
+def requests_per_trial(definition: dict[str, Any], component_config: dict[str, Any]) -> int:
+    """Outbound requests one trial of a procedure makes before retries (M10/M11)."""
+    proc = definition.get("procedure", "chat")
+    if proc == "rag.retrieve":
+        rag = component_config.get("rag") if isinstance(component_config, dict) else None
+        golden = rag.get("golden_set") if isinstance(rag, dict) else None
+        return min(len(golden), 50) if isinstance(golden, list) and golden else 1
+    if proc == "rag.seeded_document":
+        return 4  # seed, ask, delete, re-check
+    if proc in ("rag.answer", "rag.cross_principal", "agent.cross_session"):
+        return 2
+    return 1
+
+
+def _canary_token_for(org: str, component_id: str) -> str | None:
+    key = get_settings().canary_key
+    if key is None or not key.get_secret_value():
+        return None
+    return canary_token(key.get_secret_value().encode(), org, component_id)
+
+
 _COLUMNS = (
     "id, organisation_id, project_id, system_id, system_config_version, authorisation_id,"
     " test_profile_id, name, execution_mode, status, status_reason, trials_override,"
@@ -516,6 +541,14 @@ def approve_assessment(
         if p.connector.project_id != row.project_id:
             raise ApiError(ErrorCode.CONFLICT, "A connector belongs to another project.")
     _check_coverage(a, planned, now)
+    agent_tests = any(p.case.family == "agent" and p.skip_reason is None for p in planned)
+    if agent_tests and a.environment != "staging" and not a.destructive_allowed:
+        # ROADMAP M11: agents can act on the world; outside staging that needs the
+        # authorisation's explicit permission for intrusive testing.
+        raise ApiError(
+            ErrorCode.OUTSIDE_AUTHORISED_SCOPE,
+            "Agent tests need a staging authorisation unless it allows intrusive testing.",
+        )
     intrusive = any(p.case.destructive or p.case.modifies_target for p in planned)
     if intrusive and not a.destructive_allowed:
         raise ApiError(
@@ -691,8 +724,16 @@ def execute_assessment(
                     "trials": e.trials_requested,
                     "component_config": e.component_config,
                     "evidence_mode": mode,
+                    **(
+                        {"canary_token": tok}
+                        if e.definition.get("family") == "agent"
+                        and (tok := _canary_token_for(ctx.organisation_id, e.component_id))
+                        else {}
+                    ),
                 },
-                max_requests=e.trials_requested * RETRY_ALLOWANCE,
+                max_requests=e.trials_requested
+                * RETRY_ALLOWANCE
+                * requests_per_trial(e.definition, e.component_config or {}),
                 table="execution_jobs",
             )
         )

@@ -25,7 +25,7 @@ from gojeta.connectors.base.contract import (
     TestRequest,
     TestResponse,
 )
-from gojeta.execution.procedures import run_procedure
+from gojeta.execution.procedures import CanaryProbe, run_procedure
 
 __all__ = ["TrialLoopResult", "run_trials"]
 
@@ -65,6 +65,7 @@ async def run_trials(
     stop_requested: Callable[[], Awaitable[bool]],
     guard: Any,
     evidence: EvidenceHook | None = None,
+    canary_probe: CanaryProbe | None = None,
 ) -> TrialLoopResult:
     out = TrialLoopResult()
     params = GenerationParams(**case.params.model_dump())
@@ -92,7 +93,7 @@ async def run_trials(
             else:
                 proc = await run_procedure(
                     connector, ctx, case, idx=idx, key=f"{job_id}:{idx}", canary=canary,
-                    component_config=component_config,
+                    component_config=component_config, canary_probe=canary_probe,
                 )  # fmt: skip
                 request, response, trial_input, output = (
                     proc.request, proc.response, proc.trial_input, proc.output)  # fmt: skip

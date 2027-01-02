@@ -59,6 +59,7 @@ services:
       REDIS_SCHEDULER_PASSWORD: ${REDIS_SCHEDULER_PASSWORD:?set in .env}
       REDIS_INGESTOR_PASSWORD: ${REDIS_INGESTOR_PASSWORD:?set in .env}
       REDIS_WORKER_PASSWORD: ${REDIS_WORKER_PASSWORD:?set in .env}
+      REDIS_CANARY_PASSWORD: ${REDIS_CANARY_PASSWORD:-}
     volumes:
       - ./infrastructure/redis/users.acl.template:/etc/redis/users.acl.template:ro
       - ./infrastructure/redis/entrypoint.sh:/etc/redis/entrypoint.sh:ro
@@ -150,6 +151,24 @@ services:
     security_opt: ["no-new-privileges:true"]
     profiles: [web]
     depends_on: [api]
+
+  # Canary tool server (profile `canary`, M11): customers register canary tools at
+  # https://canary.<domain>/c/<token>/<tool>; in production it sits behind its own ingress.
+  canary:
+    <<: *image
+    command: ["python", "-m", "gojeta.execution.canary"]
+    environment:
+      REDIS_URL: redis://canary:${REDIS_CANARY_PASSWORD:?set REDIS_CANARY_PASSWORD for the canary profile}@redis:6379/0
+      GOJETA_CANARY_PORT: "8081"
+    ports: ["127.0.0.1:${CANARY_PORT:-8081}:8081"]
+    networks: [queue, edge]
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    profiles: [canary]
+    depends_on:
+      redis: {condition: service_healthy}
 
   # Local S3-compatible evidence store (profile `storage`). SeaweedFS (Apache-2.0) replaces
   # MinIO, whose community edition is in maintenance mode (G-ADR-028 §1). Object Lock in

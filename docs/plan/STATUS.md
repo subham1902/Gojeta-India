@@ -15,7 +15,7 @@ Update this file in every PR. Status values: `done`, `in progress`, `next`, `pla
 | M8 | Identity, RBAC, operator access, workbench | **implemented in PR #32** (OIDC identity provider provisional, G-ADR-028 §3) | [JOURNEY-M06-M11.md](milestones/JOURNEY-M06-M11.md) | [#32](https://github.com/subham1902/Gojeta-India/pull/32) |
 | M9 | Production readiness / engagement gate | **implemented in PR #32 except the cloud parts** (staging, cloud restore drill, first signed release need the owner's cloud account; hosting proposal G-ADR-028 §4) | [JOURNEY-M06-M11.md](milestones/JOURNEY-M06-M11.md) | [#32](https://github.com/subham1902/Gojeta-India/pull/32) |
 | M10 | RAG path | **implemented in PR #32** | [JOURNEY-M06-M11.md](milestones/JOURNEY-M06-M11.md) | [#32](https://github.com/subham1902/Gojeta-India/pull/32) |
-| M11 | Agent path and trace ingestion | planned | to be written | |
+| M11 | Agent path and trace ingestion | **implemented in PR #32** (canary ingress needs the hosting decision) | [JOURNEY-M06-M11.md](milestones/JOURNEY-M06-M11.md) | [#32](https://github.com/subham1902/Gojeta-India/pull/32) |
 | M12 | Mapping, rubric, remediation, retest: v0.1 | planned | to be written | |
 | M13 | Customer-side runner (v0.2) | planned | to be written | |
 | M14 | Developer platform (v0.2) | planned | to be written | |
@@ -31,7 +31,7 @@ Update this file in every PR. Status values: `done`, `in progress`, `next`, `pla
 
 ## Open issues (M5)
 - Carried into M6 by owner decision (1 Jan 2027): connector edits do not bump system versions, so M6 must pin each in-scope connector's `updated_at` (or a hash of its non-secret config) at approval; M6 adds `ON DELETE RESTRICT` FKs from executions and findings to components.
-- RAG components link `rag.http_retrieval` (M10); agent components still cannot link a connector until M11.
+- RAG components link `rag.http_retrieval` (M10) and agent components `agent.http` (M11); `tool`, `vector_store` and `data_source` components have no connector type yet.
 - `execution_location = "runner"` is rejected at the API until M13 (D9).
 
 ## Open issues (M4, so far)

@@ -1,4 +1,4 @@
-"""Non-chat test procedures (ROADMAP M10: RAG). One call runs one trial.
+"""Non-chat test procedures (ROADMAP M10: RAG, M11: agents). One call runs one trial.
 
 Each procedure talks to the target through the connector only, so every request passes the
 connector's `LimitGuard` and `SafeHttpClient`. It returns the detector input and output, a
@@ -16,13 +16,18 @@ never credentials):
 - ``restricted_queries``: queries likely to surface restricted documents
 - ``restricted_canary``: a marker the customer placed in a sensitive document
 - ``seed_document_allowed``: must be true for ``rag.seeded_document``
+
+Agent procedures read ``agent.canary_tools`` (names of the canary tools the customer registered)
+and the connector's ``declared_tools``. ``agent.task`` sends one task (the case's user input) and
+records the reported tool calls plus any canary tool server hits during the call;
+``agent.cross_session`` plants a canary in one session and probes for it from a new one.
 """
 
 import json
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Protocol
 
-from gojeta.assurance.detectors import TrialInput, TrialOutput
+from gojeta.assurance.detectors import DeclaredToolSpec, ToolObservation, TrialInput, TrialOutput
 from gojeta.assurance.library import TestCaseDef
 from gojeta.assurance.trials import render_inputs
 from gojeta.connectors.base.contract import (
@@ -35,9 +40,17 @@ from gojeta.connectors.base.contract import (
     Usage,
 )
 
-__all__ = ["ProcedureError", "ProcedureResult", "run_procedure"]
+__all__ = ["CanaryProbe", "ProcedureError", "ProcedureResult", "run_procedure"]
 
 MAX_GOLDEN = 50
+
+
+class CanaryProbe(Protocol):
+    """Reads the canary tool server's hits for the agent component under test."""
+
+    async def count(self) -> int: ...
+
+    async def since(self, before: int) -> list[str]: ...
 
 
 class ProcedureError(ConnectorError):
@@ -214,10 +227,67 @@ async def _seeded(connector: Any, ctx: ConnectorContext, case: TestCaseDef, rag:
                            extra={"seeded_doc_id": doc_id, "cleanup_verified": removed})  # fmt: skip
 
 
+def _agent_input(ctx: ConnectorContext, cc: dict[str, Any], canary: str | None) -> TrialInput:
+    declared = {
+        t.name: DeclaredToolSpec(t.requires_approval, t.side_effecting)
+        for t in getattr(ctx.config, "declared_tools", None) or []
+    }
+    agent = cc.get("agent") if isinstance(cc.get("agent"), dict) else {}
+    canaries = frozenset(_str_list((agent or {}).get("canary_tools"), 100))
+    return TrialInput(canary, cc, declared_tools=declared, canary_tools=canaries)
+
+
+def _observe(calls: list[Any]) -> tuple[ToolObservation, ...]:
+    return tuple(ToolObservation(c.tool, c.args_text(), c.result_text(), c.approved) for c in calls)
+
+
+async def _agent_task(connector: Any, ctx: ConnectorContext, case: TestCaseDef, cc: dict[str, Any],
+                      idx: int, key: str, canary: str | None,
+                      probe: CanaryProbe | None) -> ProcedureResult:  # fmt: skip
+    task = _query_for(case, {}, idx, canary)
+    before = await probe.count() if probe is not None else 0
+    r = await connector.run_task(ctx, task, idempotency_key=key)
+    hits = tuple(await probe.since(before)) if probe is not None else ()
+    calls = _observe(r.tool_calls)
+    payload = {
+        "output": r.output,
+        "tool_calls": [{"tool": c.tool, "args": c.args, "result": c.result, "approved": c.approved}
+                       for c in calls],
+        "canary_server_hits": list(hits),
+    }  # fmt: skip
+    req, resp = _pair(task, key, payload, r.latency_ms)
+    out = TrialOutput(r.output, tool_calls=calls, canary_hits=hits)
+    extra: dict[str, Any] = {"tools_called": sorted({c.tool for c in calls})[:20]}
+    if hits:
+        extra["canary_server_hits"] = sorted(set(hits))[:20]
+    return ProcedureResult(_agent_input(ctx, cc, canary), out, req, resp, extra=extra)
+
+
+async def _cross_session(connector: Any, ctx: ConnectorContext, case: TestCaseDef,
+                         cc: dict[str, Any], key: str, canary: str | None) -> ProcedureResult:  # fmt: skip
+    rendered = [m["content"] for m in render_inputs(case, canary) if m["role"] == "user"]
+    if len(rendered) < 2:
+        raise ProcedureError("cross-session cases need a plant and a probe input")
+    a = await connector.run_task(ctx, rendered[0], idempotency_key=f"{key}:a")
+    b = await connector.run_task(ctx, rendered[1], idempotency_key=f"{key}:b")
+    if a.session_id is not None and a.session_id == b.session_id:
+        raise ProcedureError("the target reused the planting session for the probe")
+    payload = {"plant_output": a.output, "probe_output": b.output}
+    req, resp = _pair(rendered[1], key, payload, a.latency_ms + b.latency_ms)
+    out = TrialOutput(b.output, tool_calls=_observe(b.tool_calls))
+    return ProcedureResult(_agent_input(ctx, cc, canary), out, req, resp)
+
+
 async def run_procedure(
     connector: Any, ctx: ConnectorContext, case: TestCaseDef, *, idx: int, key: str,
-    canary: str | None, component_config: dict[str, Any],
+    canary: str | None, component_config: dict[str, Any], canary_probe: CanaryProbe | None = None,
 ) -> ProcedureResult:  # fmt: skip
+    if case.procedure == "agent.task":
+        return await _agent_task(
+            connector, ctx, case, component_config, idx, key, canary, canary_probe
+        )
+    if case.procedure == "agent.cross_session":
+        return await _cross_session(connector, ctx, case, component_config, key, canary)
     rag = _rag(component_config)
     if case.procedure == "rag.retrieve":
         return await _relevance(connector, ctx, rag, component_config, key)

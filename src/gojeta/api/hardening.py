@@ -62,7 +62,7 @@ class _TooLarge(Exception):
 
 
 # Routes that legitimately take larger bodies, with their own caps (checked again in the route).
-BODY_LIMIT_OVERRIDES: dict[str, int] = {"/document": 21 * 1024 * 1024}
+BODY_LIMIT_OVERRIDES: dict[str, int] = {"/document": 21 * 1024 * 1024, "/traces": 51 * 1024 * 1024}
 
 
 class BodyLimitMiddleware:

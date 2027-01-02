@@ -649,6 +649,8 @@ params: {temperature: 0.7, max_tokens: 256}
 ---
 
 ### M11: Agent integration path and trace ingestion
+**Status (2 Jan 2027):** implemented in PR #32; deviations are listed in `docs/plan/milestones/JOURNEY-M06-M11.md` ("M11 outcome").
+
 **Goal:** one working agent path, with active tests using canary tools and passive assessment from traces.
 
 **Connector** `agent.http`:

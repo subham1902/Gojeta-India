@@ -27,6 +27,7 @@ or credentials.
 
 import asyncio
 import contextlib
+import json
 import logging
 import os
 import signal
@@ -44,6 +45,7 @@ from pydantic import ValidationError
 import gojeta.connectors  # noqa: F401  - registers the built-in connector types
 from gojeta.assurance.library import TestCaseDef
 from gojeta.common import metrics
+from gojeta.common.canary import HITS_PREFIX, TOKEN_RE, TOOL_RE
 from gojeta.common.config import WorkerSettings
 from gojeta.common.jobs.grants import load_x25519_private_key, open_credential
 from gojeta.common.jobs.protocol import (
@@ -114,6 +116,45 @@ def _default_http() -> SafeHttpClient:
 REFUSED_SCOPE = "outside_authorised_scope"
 REFUSED_LIMIT = "limit_exceeded"
 REFUSED_RATE = "authorisation_rate_limited"
+
+
+class _RedisCanaryProbe:
+    """Canary tool server hits for the agent component under test (read-only Redis access).
+    A Redis failure reads as "no new hits"; the reported tool calls are still checked."""
+
+    def __init__(self, r: Any, token: object) -> None:
+        self._r = r
+        self.active = isinstance(token, str) and TOKEN_RE.match(token) is not None
+        self._token = token if isinstance(token, str) else ""
+
+    async def count(self) -> int:
+        try:
+            return int(await asyncio.to_thread(self._r.llen, HITS_PREFIX + self._token))
+        except redis.RedisError:
+            return -1
+
+    async def since(self, before: int) -> list[str]:
+        if before < 0:
+            return []
+        try:
+            return await asyncio.to_thread(self._since_sync, before)
+        except redis.RedisError:
+            return []
+
+    def _since_sync(self, before: int) -> list[str]:
+        key = HITS_PREFIX + self._token
+        new = min(max(int(self._r.llen(key)) - before, 0), 200)
+        if new == 0:
+            return []
+        tools = []
+        for item in self._r.lrange(key, 0, new - 1):
+            try:
+                tool = json.loads(item)["tool"]
+            except (ValueError, KeyError, TypeError):
+                continue
+            if isinstance(tool, str) and TOOL_RE.match(tool):
+                tools.append(tool)
+        return tools
 
 
 class AuthorisedLimitGuard(LimitGuard):
@@ -626,10 +667,12 @@ class Worker:
             except redis.RedisError:
                 return True  # cannot confirm the job may continue: stop (fail safe)
 
+        probe = _RedisCanaryProbe(self._r, payload.get("canary_token"))
         loop = await run_trials(
             ctx,
             connector,
             case,
+            canary_probe=probe if probe.active else None,
             job_id=envelope.job_id,
             trials=int(payload["trials"]),
             component_config=component_config if isinstance(component_config, dict) else {},

@@ -64,12 +64,12 @@ jobs:
           grep -v -E '^(GOJETA_JOB_|GOJETA_WORKER_JOB_|GOJETA_SECRET_KEK=|REDIS_[A-Z]+_PASSWORD=|KEYCLOAK_ADMIN_PASSWORD=|GOJETA_OIDC_CLIENT_SECRET=)' .env.example > .env
           python -m gojeta.cli gen-job-keys | grep -v '^#' >> .env
           rand() { python -c 'import secrets; print(secrets.token_urlsafe(24))'; }
-          for n in ADMIN API SCHEDULER INGESTOR WORKER; do echo "REDIS_${n}_PASSWORD=$(rand)" >> .env; done
+          for n in ADMIN API SCHEDULER INGESTOR WORKER CANARY; do echo "REDIS_${n}_PASSWORD=$(rand)" >> .env; done
           echo "KEYCLOAK_ADMIN_PASSWORD=$(rand)" >> .env
           echo "GOJETA_OIDC_CLIENT_SECRET=$(rand)" >> .env
           echo "GOJETA_SECRET_KEK=$(python -c 'import base64,os; print(base64.urlsafe_b64encode(os.urandom(32)).decode())')" >> .env
       - name: Every Compose profile validates
-        run: docker compose --profile observability --profile storage --profile identity --profile web config -q
+        run: docker compose --profile observability --profile storage --profile identity --profile web --profile canary config -q
       - run: docker compose build worker
       - run: docker compose up -d --wait postgres redis
       - name: Database roles and migrations (api, scheduler and ingestor need them)

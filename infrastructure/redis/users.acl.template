@@ -26,4 +26,7 @@ user ingestor on #@INGESTOR@ resetchannels -@all +ping +client|setinfo +client|s
 # rate-limit pipelines; XCLAIM on job streams only (claim() hands back entries a multi-stream
 # read delivered but it will not process); single-use markers; limit counters (and their Lua); kill-switch and
 # revocation keys read-only (%R). No DEL, KEYS, CONFIG or FLUSH*, also not from Lua.
-user worker on #@WORKER@ resetchannels -@all +ping +client|setinfo +client|setname +multi +exec +discard ~jobs:* ~results +xgroup|create +xautoclaim +xreadgroup +xack +xdel +xpending +xlen (~results ~jobs:dead +xadd) (~jobs:* +xclaim) (~nonce:* ~grant:* +set +get) (~limits:* +get +incr +incrby +decr +expire +eval) (%R~killswitch:* %R~revoked:* +get +mget)
+user worker on #@WORKER@ resetchannels -@all +ping +client|setinfo +client|setname +multi +exec +discard ~jobs:* ~results +xgroup|create +xautoclaim +xreadgroup +xack +xdel +xpending +xlen (~results ~jobs:dead +xadd) (~jobs:* +xclaim) (~nonce:* ~grant:* +set +get) (~limits:* +get +incr +incrby +decr +expire +eval) (%R~killswitch:* %R~revoked:* +get +mget) (%R~canary:hits:* +llen +lrange)
+# Canary tool server (M11, optional: the line is dropped when REDIS_CANARY_PASSWORD is unset):
+# record hits on canary:hits:* only (LPUSH, LTRIM, EXPIRE in one MULTI). No reads of other keys.
+user canary on #@CANARY@ resetchannels -@all +ping +client|setinfo +client|setname +multi +exec +discard (~canary:hits:* +lpush +ltrim +expire)

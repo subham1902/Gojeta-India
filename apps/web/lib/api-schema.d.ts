@@ -62,6 +62,26 @@ export interface paths {
         patch: operations["update_ai_system_v1_ai_systems__system_id__patch"];
         trace?: never;
     };
+    "/v1/ai-systems/{system_id}/canary-tools": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Canary Tools
+         * @description The canary tool URLs to register in the agent's staging configuration.
+         */
+        get: operations["list_canary_tools_v1_ai_systems__system_id__canary_tools_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/ai-systems/{system_id}/components": {
         parameters: {
             query?: never;
@@ -96,6 +116,28 @@ export interface paths {
         head?: never;
         /** Update Component */
         patch: operations["update_component_v1_ai_systems__system_id__components__component_id__patch"];
+        trace?: never;
+    };
+    "/v1/ai-systems/{system_id}/traces": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload Trace
+         * @description Upload an agent trace (OTLP JSON or a LangSmith run export, at most 50 MiB) for passive
+         *     analysis. The trace is stored as evidence and each analyser result becomes a `detected`
+         *     finding on the assessment.
+         */
+        post: operations["upload_trace_v1_ai_systems__system_id__traces_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/v1/ai-systems/{system_id}/versions": {
@@ -1491,6 +1533,17 @@ export interface components {
             /** Reason */
             reason: string;
         };
+        /** CanaryToolOut */
+        CanaryToolOut: {
+            /** Component Id */
+            component_id: string;
+            /** Component Name */
+            component_name: string;
+            /** Tool */
+            tool: string;
+            /** Url */
+            url: string;
+        };
         /** ComponentCreate */
         ComponentCreate: {
             /**
@@ -1880,12 +1933,23 @@ export interface components {
             data: components["schemas"]["TestProfileOut"];
             meta: components["schemas"]["Meta"];
         };
+        /** Envelope[TraceUploadOut] */
+        Envelope_TraceUploadOut_: {
+            data: components["schemas"]["TraceUploadOut"];
+            meta: components["schemas"]["Meta"];
+        };
         /** Envelope[dict[str, str]] */
         Envelope_dict_str__str__: {
             /** Data */
             data: {
                 [key: string]: string;
             };
+            meta: components["schemas"]["Meta"];
+        };
+        /** Envelope[list[CanaryToolOut]] */
+        Envelope_list_CanaryToolOut__: {
+            /** Data */
+            data: components["schemas"]["CanaryToolOut"][];
             meta: components["schemas"]["Meta"];
         };
         /** Envelope[list[FindingHistoryOut]] */
@@ -2635,6 +2699,23 @@ export interface components {
             /** Version */
             version: string;
         };
+        /** TraceUploadOut */
+        TraceUploadOut: {
+            /** Analysers Run */
+            analysers_run: string[];
+            /** Events */
+            events: number;
+            /** Evidence Id */
+            evidence_id: string;
+            /** Finding Ids */
+            finding_ids: string[];
+            /** Format */
+            format: string;
+            /** Sha256 */
+            sha256: string;
+            /** Tool Calls */
+            tool_calls: number;
+        };
         /** TrialOut */
         TrialOut: {
             /** Canary */
@@ -2871,6 +2952,37 @@ export interface operations {
             };
         };
     };
+    list_canary_tools_v1_ai_systems__system_id__canary_tools_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                system_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Envelope_list_CanaryToolOut__"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_components_v1_ai_systems__system_id__components_get: {
         parameters: {
             query?: {
@@ -2996,6 +3108,48 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Envelope_ComponentOut_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    upload_trace_v1_ai_systems__system_id__traces_post: {
+        parameters: {
+            query: {
+                assessment_id: string;
+                component_id: string;
+            };
+            header?: {
+                "content-type"?: string | null;
+                /** @description Required (1-128 chars). Same key and body replays the stored response. */
+                "Idempotency-Key"?: string | null;
+            };
+            path: {
+                system_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Envelope_TraceUploadOut_"];
                 };
             };
             /** @description Validation Error */

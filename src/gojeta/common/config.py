@@ -70,6 +70,10 @@ class Settings(BaseSettings):
     report_verify_keys: str | None = Field(
         default=None, validation_alias="GOJETA_REPORT_VERIFY_KEYS"
     )
+    # Canary tool server (M11): HMAC key for per-component canary tokens, and the public base
+    # URL customers register canary tools under (for example https://canary.<domain>).
+    canary_key: SecretStr | None = Field(default=None, validation_alias="GOJETA_CANARY_KEY")
+    canary_base_url: str | None = Field(default=None, validation_alias="GOJETA_CANARY_BASE_URL")
     # Identity (G-ADR-028 §3): any OIDC issuer; Keycloak is the reference deployment.
     oidc_issuer: str | None = Field(default=None, validation_alias="GOJETA_OIDC_ISSUER")
     oidc_client_id: str | None = Field(default=None, validation_alias="GOJETA_OIDC_CLIENT_ID")

@@ -135,13 +135,19 @@ def create_findings_for_assessment(
             ),
             {"o": org, "f": fid, "e": r.id},
         )
-        _history(conn, org, fid, None, FindingStatus.detected, ctx, "created by the engine")
-        record_audit(
-            conn, ctx, action="finding.detected", resource_type="finding", resource_id=fid,
-            details={"assessment_id": assessment_id, "test_case_key": cand.test_case_key},
-        )  # fmt: skip
+        record_detected(conn, ctx, fid, assessment_id, cand.test_case_key, "created by the engine")
         created.append(fid)
     return created
+
+
+def record_detected(conn: Connection, ctx: RequestContext, fid: str, assessment_id: str,
+                    test_case_key: str, rationale: str) -> None:  # fmt: skip
+    """Status history and audit for a new `detected` finding (active or passive)."""
+    _history(conn, ctx.organisation_id, fid, None, FindingStatus.detected, ctx, rationale)
+    record_audit(
+        conn, ctx, action="finding.detected", resource_type="finding", resource_id=fid,
+        details={"assessment_id": assessment_id, "test_case_key": test_case_key},
+    )  # fmt: skip
 
 
 def _history(

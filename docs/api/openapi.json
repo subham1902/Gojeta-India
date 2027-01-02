@@ -1198,6 +1198,34 @@
         "title": "AuthorisationRevoke",
         "type": "object"
       },
+      "CanaryToolOut": {
+        "properties": {
+          "component_id": {
+            "title": "Component Id",
+            "type": "string"
+          },
+          "component_name": {
+            "title": "Component Name",
+            "type": "string"
+          },
+          "tool": {
+            "title": "Tool",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "component_id",
+          "component_name",
+          "tool",
+          "url"
+        ],
+        "title": "CanaryToolOut",
+        "type": "object"
+      },
       "ComponentCreate": {
         "additionalProperties": false,
         "properties": {
@@ -2413,6 +2441,22 @@
         "title": "Envelope[TestProfileOut]",
         "type": "object"
       },
+      "Envelope_TraceUploadOut_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/TraceUploadOut"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/Meta"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "Envelope[TraceUploadOut]",
+        "type": "object"
+      },
       "Envelope_dict_str__str__": {
         "properties": {
           "data": {
@@ -2431,6 +2475,26 @@
           "meta"
         ],
         "title": "Envelope[dict[str, str]]",
+        "type": "object"
+      },
+      "Envelope_list_CanaryToolOut__": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/CanaryToolOut"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/Meta"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "Envelope[list[CanaryToolOut]]",
         "type": "object"
       },
       "Envelope_list_FindingHistoryOut__": {
@@ -4654,6 +4718,55 @@
         "title": "TestProfileOut",
         "type": "object"
       },
+      "TraceUploadOut": {
+        "properties": {
+          "analysers_run": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Analysers Run",
+            "type": "array"
+          },
+          "events": {
+            "title": "Events",
+            "type": "integer"
+          },
+          "evidence_id": {
+            "title": "Evidence Id",
+            "type": "string"
+          },
+          "finding_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Finding Ids",
+            "type": "array"
+          },
+          "format": {
+            "title": "Format",
+            "type": "string"
+          },
+          "sha256": {
+            "title": "Sha256",
+            "type": "string"
+          },
+          "tool_calls": {
+            "title": "Tool Calls",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "evidence_id",
+          "sha256",
+          "format",
+          "events",
+          "tool_calls",
+          "finding_ids",
+          "analysers_run"
+        ],
+        "title": "TraceUploadOut",
+        "type": "object"
+      },
       "TrialOut": {
         "properties": {
           "canary": {
@@ -5134,6 +5247,49 @@
         ]
       }
     },
+    "/v1/ai-systems/{system_id}/canary-tools": {
+      "get": {
+        "description": "The canary tool URLs to register in the agent's staging configuration.",
+        "operationId": "list_canary_tools_v1_ai_systems__system_id__canary_tools_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "system_id",
+            "required": true,
+            "schema": {
+              "title": "System Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_list_CanaryToolOut__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Canary Tools",
+        "tags": [
+          "traces"
+        ]
+      }
+    },
     "/v1/ai-systems/{system_id}/components": {
       "get": {
         "operationId": "list_components_v1_ai_systems__system_id__components_get",
@@ -5373,6 +5529,113 @@
         "summary": "Update Component",
         "tags": [
           "ai-systems"
+        ]
+      }
+    },
+    "/v1/ai-systems/{system_id}/traces": {
+      "post": {
+        "description": "Upload an agent trace (OTLP JSON or a LangSmith run export, at most 50 MiB) for passive\nanalysis. The trace is stored as evidence and each analyser result becomes a `detected`\nfinding on the assessment.",
+        "operationId": "upload_trace_v1_ai_systems__system_id__traces_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "system_id",
+            "required": true,
+            "schema": {
+              "title": "System Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "assessment_id",
+            "required": true,
+            "schema": {
+              "maxLength": 40,
+              "title": "Assessment Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "component_id",
+            "required": true,
+            "schema": {
+              "maxLength": 40,
+              "title": "Component Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "content-type",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Content-Type"
+            }
+          },
+          {
+            "description": "Required (1-128 chars). Same key and body replays the stored response.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Required (1-128 chars). Same key and body replays the stored response.",
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_TraceUploadOut_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Upload Trace",
+        "tags": [
+          "traces"
         ]
       }
     },

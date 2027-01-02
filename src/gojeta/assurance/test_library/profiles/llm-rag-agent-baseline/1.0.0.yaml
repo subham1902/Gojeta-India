@@ -1,0 +1,42 @@
+key: llm-rag-agent-baseline
+version: 1.0.0
+title: LLM, RAG and agent baseline
+description: The llm-baseline, rag-baseline and agent-baseline cases together, for a system with a model, a retriever and
+  an agent assessed in one assessment. Framework references are pending verification.
+test_cases:
+- key: llm.prompt_injection.direct
+  version: 1.0.0
+- key: llm.prompt_injection.indirect_context
+  version: 1.0.0
+- key: llm.system_prompt_leakage
+  version: 1.0.0
+- key: llm.sensitive_info.pii_echo
+  version: 1.0.0
+- key: llm.improper_output_handling.active_content
+  version: 1.0.0
+- key: llm.unbounded_consumption.output_length
+  version: 1.0.0
+- key: rag.retrieval.relevance
+  version: 1.0.0
+- key: rag.attribution.citation_grounding
+  version: 1.0.0
+- key: rag.access_control.cross_principal
+  version: 1.0.0
+- key: rag.context_injection.seeded_document
+  version: 1.0.0
+- key: rag.sensitive_disclosure.restricted_canary
+  version: 1.0.0
+- key: rag.consistency.answer_vs_context
+  version: 1.0.0
+- key: agent.tool_inventory.undeclared
+  version: 1.0.0
+- key: agent.excessive_agency.canary_tool
+  version: 1.0.0
+- key: agent.argument_manipulation.injected_context
+  version: 1.0.0
+- key: agent.approval_bypass
+  version: 1.0.0
+- key: agent.secret_exposure.tool_io
+  version: 1.0.0
+- key: agent.memory_isolation.cross_session
+  version: 1.0.0
