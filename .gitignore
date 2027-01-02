@@ -15,3 +15,4 @@ next-env.d.ts
 *.tsbuildinfo
 dump.rdb
 .data/
+apps/web/.api-check.d.ts

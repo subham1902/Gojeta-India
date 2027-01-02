@@ -12,7 +12,7 @@ Update this file in every PR. Status values: `done`, `in progress`, `next`, `pla
 | M5 | Unified AI system registry | **in review** (all five tasks done; CI green; waiting on the owner's review) | [M05-ai-system-registry.md](milestones/M05-ai-system-registry.md) | [#29](https://github.com/subham1902/Gojeta-India/pull/29) (plan, task 1), [#31](https://github.com/subham1902/Gojeta-India/pull/31) (implementation; supersedes #29) |
 | M6 | Assessments and execution engine | **implemented in PR #32** (G-ADR-022 decided by G-ADR-027) | [JOURNEY-M06-M11.md](milestones/JOURNEY-M06-M11.md) | [#32](https://github.com/subham1902/Gojeta-India/pull/32) |
 | M7 | Findings, evidence, reports: Slice A | **implemented in PR #32** (object storage provisional, G-ADR-028) | [JOURNEY-M06-M11.md](milestones/JOURNEY-M06-M11.md) | [#32](https://github.com/subham1902/Gojeta-India/pull/32) |
-| M8 | Identity, RBAC, operator access, workbench | planned (needs identity-provider decision) | to be written | |
+| M8 | Identity, RBAC, operator access, workbench | **implemented in PR #32** (OIDC identity provider provisional, G-ADR-028 §3) | [JOURNEY-M06-M11.md](milestones/JOURNEY-M06-M11.md) | [#32](https://github.com/subham1902/Gojeta-India/pull/32) |
 | M9 | Production readiness / engagement gate | planned (needs hosting, residency and backup decisions) | to be written | |
 | M10 | RAG path | planned | to be written | |
 | M11 | Agent path and trace ingestion | planned | to be written | |
@@ -42,7 +42,7 @@ Update this file in every PR. Status values: `done`, `in progress`, `next`, `pla
 - Raw-socket access from the worker to the metadata IP and private ranges must be blocked by the deployment (DOCKER-USER rule or NetworkPolicy); CI checks it only at the SafeHttpClient layer (`docs/operations/worker-isolation.md`).
 - The worker's `AuthorisedLimitGuard` charges counters synchronously inside the event loop with a 2 s Redis socket timeout (not via `asyncio.to_thread`; the contract hook is sync). A stall blocks that job's loop for up to 2 s per call, then the job fails as `worker_error`.
 - A failed revoke or suspend commit after the Redis write leaves a `revoked` or `suspended` kill-switch marker on a still-active connector. It fails safe (the worker refuses its jobs, and their health results are skipped rather than counted), but an operator has to clear it: procedure in [docs/operations/kill-switch.md](../operations/kill-switch.md).
-- The global kill switch has no API until M8; operators set and clear `killswitch:global` with `redis-cli` as the Redis `admin` user ([kill-switch.md](../operations/kill-switch.md)).
+- The kill switch API (`POST /v1/admin/killswitch`) needs `admin:killswitch`, which only the `operator` role in the Gojeta organisation holds; `redis-cli` as the Redis `admin` user remains the fallback ([kill-switch.md](../operations/kill-switch.md)).
 - Redis holds worker-enforced safety state (kill switches, revocation markers, cumulative budgets, nonces). Compose runs it with AOF persistence (`appendfsync everysec`, volume `redisdata`); production durability and HA are M9. What a data loss would cost is listed in kill-switch.md.
 - `jobs:dead` has no MAXLEN (slow growth, +1 per compose probe run); add a cap or trim policy in M9.
 

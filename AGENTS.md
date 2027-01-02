@@ -33,7 +33,7 @@ This file is for any coding agent (Claude Code, Codex, others) or human picking 
 ```bash
 ruff check . && mypy && lint-imports && pytest
 alembic upgrade head && alembic downgrade base && alembic upgrade head   # needs Postgres (docker compose up -d)
-pnpm --filter web lint && pnpm --filter web typecheck && pnpm --filter web build
+pnpm --filter web lint && pnpm --filter web typecheck && pnpm --filter web check:api && pnpm --filter web test && pnpm --filter web build
 ```
 CI runs all of these plus a gitleaks full-history scan.
 
@@ -58,12 +58,13 @@ Python package: `src/gojeta/`. Web: `apps/web/`. Migrations: `infrastructure/mig
 - A test can only pass by weakening a security control.
 
 ## 8. Current state and next steps (handoff; OVERWRITE this section after every step, never append)
-_Last updated: 2 Jan 2027, after M7 was pushed to PR #32._
+_Last updated: 2 Jan 2027, after M8 was pushed to PR #32._
 
-- **Owner's instruction in force (2 Jan 2027):** build M6 to M11 without asking, then report what is built and what remains. Plan: `docs/plan/milestones/JOURNEY-M06-M11.md`. Provisional decisions: G-ADR-027 (decides G-ADR-022; prefer open-source tools where they fit) and G-ADR-028 (object storage, evidence transport, OIDC, hosting proposal, scheduler lookup). Don't stop for G-ADR-019 items in this stretch; record them as provisional. Never merge.
+- **Owner's instruction in force (2 Jan 2027):** build M6 to M11 without asking, then report what is built and what remains. Plan: `docs/plan/milestones/JOURNEY-M06-M11.md`. Provisional decisions: G-ADR-027 (decides G-ADR-022; prefer open-source tools where they fit) and G-ADR-028 (object storage, evidence transport, OIDC, hosting proposal, scheduler lookup, M8 identity lookups). Don't stop for G-ADR-019 items in this stretch; record them as provisional. Never merge.
 - **Branches:** M5 is PR #31 (`claude/project-thread-f8krqj`, unmerged). M6 onward is stacked on it in draft PR #32 (`claude/project-thread-x4ag7v`).
-- **Done:** M6 (assessments, execution engine) and M7 (redaction, evidence store with hash check, findings with G-ADR-017 review, signed reports, Slice A demo `scripts/demo_slice_a.py`). Migration head 0010. Tests: 1,368 passed locally. M7 deviations are in the journey plan ("M7 outcome"); MinIO in Compose moved to M9.
-- **Next:** M8 (users, memberships, operator grants, OIDC BFF with a fake issuer, sessions, CSRF, MFA, key rotation, RBAC matrix, workbench pages), then M9, M10, M11, then the final report to the owner.
-- **Owner decisions in force:** Redis Streams queue (G-ADR-024); no Anthropic API key anywhere; IDs-only RLS bypasses `scheduler_list_health_targets()`, `ingestor_list_expired_jobs()` (accepted) and `scheduler_list_expiring_assessments()` (new in 0009, needs acceptance); connectors pinned at approval and RESTRICT FKs from executions.
-- **M4 leftover:** run `python scripts/live_smoke.py` (no key) from a host with direct egress; paste the output into STATUS.
+- **Done:** M6, M7, M8 (users, memberships, operator grants, OIDC BFF with a fake issuer, Redis sessions, CSRF, MFA, key rotation, RBAC matrix, workbench pages in `apps/web` typed from OpenAPI). Migration head 0011. Tests: 1,398 Python passed locally; web lint, typecheck, `check:api`, `test`, build pass. Deviations per milestone are in the journey plan ("M7 outcome", "M8 outcome").
+- **Next:** M9 (Dockerfiles, image scan/SBOM/signing in CI, OpenTelemetry with log scrubbing, rate limiting, security headers, global body limit, MinIO and Keycloak in Compose, runbooks with a local restore drill, data-handling docs, release workflow, OpenTofu skeleton not applied, internal security review), then M10, M11, then the final report to the owner.
+- **Owner decisions in force:** Redis Streams queue (G-ADR-024); no Anthropic API key anywhere; IDs-only RLS bypasses `scheduler_list_health_targets()`, `ingestor_list_expired_jobs()` (accepted), `scheduler_list_expiring_assessments()` (0009) and the M8 `auth_*`/`invite_user` functions (0011) need acceptance; connectors pinned at approval and RESTRICT FKs from executions.
+- **Remaining from earlier milestones:** M4 live probe (`python scripts/live_smoke.py`, no key, from a host with direct egress); M8 browser smoke test of triage → publish (browser automation is not allowed in this sandbox).
+- **Web:** `pnpm --filter web gen:api` after any API change (CI runs `check:api`). The web app proxies `/v1/*` to `GOJETA_API_URL` (default `http://localhost:8000`).
 - **Local setup without Docker** (cloud sandbox): PostgreSQL 16 via `initdb`/`pg_ctl` (superuser `gojeta`, password from `.env.example`, `createdb gojeta`), `redis-server`, `.venv` with `pip install -e ".[dev]"` (WeasyPrint needs pango: `libpango-1.0-0 libpangoft2-1.0-0`), then `set -a; . ./.env; set +a`, `python -m gojeta.cli db-bootstrap`, `alembic upgrade head`, `python -m gojeta.cli sync-library`. Add `GOJETA_SECRET_KEK` and the `gen-job-keys` output (job keys and report signing key) to `.env`. Run tests with `GOJETA_REQUIRE_DB=1 pytest`; tests put evidence objects in a temp dir.

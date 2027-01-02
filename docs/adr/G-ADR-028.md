@@ -19,6 +19,9 @@
 - Standard OIDC authorisation code + PKCE against any compliant issuer, configured by `GOJETA_OIDC_ISSUER`, `GOJETA_OIDC_CLIENT_ID`, `GOJETA_OIDC_CLIENT_SECRET`, `GOJETA_OIDC_REDIRECT_URI`.
 - Reference deployment: Keycloak (Apache-2.0), Compose profile `identity`. Tests use an in-process fake issuer with its own JWKS; no real IdP is called in CI.
 - MFA is read from the ID token's `amr`/`acr` claims, so any IdP that enforces MFA works.
+- **As built in M8 (migration 0011).** `users` is global: the app role can only see itself (`app.user_id`) or members of the current organisation, and cannot write it. Sign-in runs before any tenant is known, so six IDs-only `SECURITY DEFINER` functions do the cross-tenant lookups: `auth_find_user`, `auth_claim_user` (binds an IdP identity to an invited user once, only for a verified email), `auth_user_memberships`, `auth_operator_grants`, `auth_is_operator` and `invite_user`. Each returns ids, roles and expiry only. **Needs owner acceptance** like the earlier RLS bypasses.
+- Sessions are opaque ids in Redis (`session:<sha256(id)>`), 8 h absolute and 30 min idle; CSRF is a per-session token compared in constant time. The browser reaches the API through the web origin (`next.config.ts` rewrites `/v1/*`), so cookies stay first-party and no CORS is needed.
+- The Keycloak Compose profile moves to M9 with the other Compose services.
 
 ## 4. Hosting, region, residency, backups (G-ADR-019, before M9) — proposal only
 - Proposal: AWS `ap-south-1` (Mumbai) primary, backups copied to `ap-south-2` (Hyderabad), so data stays in India for DPDP-sensitive clients. RDS PostgreSQL 16 with point-in-time recovery, ElastiCache Redis with AOF, S3 with Object Lock COMPLIANCE, KMS for the secret-store KEK, ECS Fargate for api/worker/scheduler/ingestor, the web app on Vercel (G-ADR-025).

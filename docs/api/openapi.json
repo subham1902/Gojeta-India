@@ -1,6 +1,19 @@
 {
   "components": {
     "schemas": {
+      "ActiveOrg": {
+        "properties": {
+          "active_organisation_id": {
+            "title": "Active Organisation Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "active_organisation_id"
+        ],
+        "title": "ActiveOrg",
+        "type": "object"
+      },
       "AiSystemCreate": {
         "additionalProperties": false,
         "properties": {
@@ -2032,6 +2045,22 @@
         "title": "ConnectorUpdate",
         "type": "object"
       },
+      "Envelope_ActiveOrg_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/ActiveOrg"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/Meta"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "Envelope[ActiveOrg]",
+        "type": "object"
+      },
       "Envelope_AiSystemOut_": {
         "properties": {
           "data": {
@@ -2270,6 +2299,22 @@
           "meta"
         ],
         "title": "Envelope[KillSwitchOut]",
+        "type": "object"
+      },
+      "Envelope_MeOut_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/MeOut"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/Meta"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "Envelope[MeOut]",
         "type": "object"
       },
       "Envelope_MembershipOut_": {
@@ -3682,6 +3727,37 @@
         "title": "ListMeta",
         "type": "object"
       },
+      "MeOut": {
+        "properties": {
+          "active_organisation_id": {
+            "title": "Active Organisation Id",
+            "type": "string"
+          },
+          "mfa": {
+            "title": "Mfa",
+            "type": "boolean"
+          },
+          "organisations": {
+            "items": {
+              "$ref": "#/components/schemas/OrgChoice"
+            },
+            "title": "Organisations",
+            "type": "array"
+          },
+          "user_id": {
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id",
+          "active_organisation_id",
+          "mfa",
+          "organisations"
+        ],
+        "title": "MeOut",
+        "type": "object"
+      },
       "MembershipCreate": {
         "additionalProperties": false,
         "properties": {
@@ -3817,6 +3893,46 @@
           "request_id"
         ],
         "title": "Meta",
+        "type": "object"
+      },
+      "OrgChoice": {
+        "properties": {
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "organisation_id": {
+            "title": "Organisation Id",
+            "type": "string"
+          },
+          "role": {
+            "title": "Role",
+            "type": "string"
+          },
+          "via": {
+            "title": "Via",
+            "type": "string"
+          }
+        },
+        "required": [
+          "organisation_id",
+          "name",
+          "role",
+          "via"
+        ],
+        "title": "OrgChoice",
         "type": "object"
       },
       "OrganisationCurrent": {
@@ -6366,9 +6482,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Me V1 Auth Me Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/Envelope_MeOut_"
                 }
               }
             },
@@ -6399,9 +6513,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Switch Org V1 Auth Switch Org Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/Envelope_ActiveOrg_"
                 }
               }
             },

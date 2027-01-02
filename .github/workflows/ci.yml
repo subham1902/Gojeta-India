@@ -92,4 +92,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter web lint
       - run: pnpm --filter web typecheck
+      - name: Web types match docs/api/openapi.json
+        run: pnpm --filter web check:api
+      - run: pnpm --filter web test
       - run: pnpm --filter web build

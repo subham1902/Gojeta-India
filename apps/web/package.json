@@ -4,11 +4,15 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "lint": "eslint app",
-    "typecheck": "tsc --noEmit"
+    "lint": "eslint app lib",
+    "typecheck": "tsc --noEmit",
+    "gen:api": "openapi-typescript ../../docs/api/openapi.json -o lib/api-schema.d.ts",
+    "check:api": "openapi-typescript ../../docs/api/openapi.json -o .api-check.d.ts && diff -q lib/api-schema.d.ts .api-check.d.ts && rm .api-check.d.ts",
+    "test": "node --test --experimental-strip-types --no-warnings lib/api.test.ts"
   },
   "dependencies": {
     "next": "^15.1.0",
+    "openapi-fetch": "^0.13.8",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },
@@ -19,6 +23,7 @@
     "@types/react-dom": "^19.0.0",
     "eslint": "^9.0.0",
     "eslint-config-next": "^15.1.0",
+    "openapi-typescript": "^7.13.0",
     "typescript": "^5.6.0"
   }
 }

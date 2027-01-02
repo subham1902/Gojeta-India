@@ -17,7 +17,7 @@ from gojeta.api.deps import (
     get_oidc_client,
     get_redis,
 )
-from gojeta.api.envelope import current_request_id, envelope
+from gojeta.api.envelope import Envelope, current_request_id, envelope
 from gojeta.common.config import get_settings
 from gojeta.common.errors import ApiError, ErrorCode
 from gojeta.control_plane.api_keys.service import normalise_ip
@@ -122,7 +122,7 @@ class MeOut(BaseModel):
     organisations: list[service.OrgChoice]
 
 
-@router.get("/me")
+@router.get("/me", response_model=Envelope[MeOut])
 def me(request: Request, r: RedisDep) -> dict[str, Any]:
     _, s = _session(request, r, csrf=False)
     out = MeOut(user_id=s.user_id, active_organisation_id=s.active_org, mfa=s.mfa,
@@ -136,7 +136,11 @@ class SwitchOrg(BaseModel):
     organisation_id: str
 
 
-@router.post("/switch-org")
+class ActiveOrg(BaseModel):
+    active_organisation_id: str
+
+
+@router.post("/switch-org", response_model=Envelope[ActiveOrg])
 def switch_org(body: SwitchOrg, request: Request, r: RedisDep) -> dict[str, Any]:
     sid, s = _session(request, r, csrf=True)
     choices = {o.organisation_id for o in service.orgs_for_user(s.user_id)}

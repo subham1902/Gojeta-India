@@ -546,6 +546,7 @@ params: {temperature: 0.7, max_tokens: 256}
 ---
 
 ### M8: Identity, RBAC, operator access, workbench UI
+**Status (2 Jan 2027):** implemented in PR #32; deviations are listed in `docs/plan/milestones/JOURNEY-M06-M11.md` ("M8 outcome").
 **Goal:** human users with roles, Gojeta consultants working across client tenants safely, and a usable consultant workbench.
 
 **Prerequisite:** identity provider ADR (candidates: Auth0, Keycloak, Microsoft Entra ID, Google Workspace; recorded with rationale).

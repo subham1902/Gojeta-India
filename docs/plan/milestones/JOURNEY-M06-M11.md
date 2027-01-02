@@ -60,6 +60,14 @@ Deviations, decided during M7:
 5. RBAC matrix test.
 6. Workbench pages in `apps/web` (Next.js), typed from OpenAPI.
 
+**M8 outcome (2 Jan 2027): implemented.** 1,398 Python tests pass (`GOJETA_REQUIRE_DB=1`), ruff, mypy, lint-imports clean, alembic base↔head clean (head 0011); web lint, typecheck, `check:api`, `test` and build pass. Exit proof: `tests/integration/test_identity.py` (OIDC login with PKCE against a fake issuer, invited-user claim only with a verified email, MFA_REQUIRED for MFA roles, CSRF rejection, idle and absolute expiry, org switch 404 for a foreign org, operator without a grant → 404, with a grant → audited as `operator`, expired grant → 404, member admin rules), `tests/integration/test_api_key_rotation.py` (24 h overlap), `tests/security/test_rbac_matrix.py` (every role × every route, from `ROLE_SCOPES`), `apps/web/lib/api.test.ts` (CSRF and idempotency headers).
+Deviations, decided during M8:
+- Workbench styling is plain CSS, not Tailwind + shadcn/ui: fewer dependencies for a first internal UI; it can be swapped later without API changes.
+- The workbench covers login, org switcher, overview, projects (create), AI systems, connectors (validate), authorisations (list, document link), assessments (create, submit, approve, execute, cancel, executions), findings triage (filter, transitions with rationale, history), evidence viewer (verify), reports (narrative editor, publish, PDF, verify, revise), audit log and members (add, remove, operator grants). Creating authorisations, uploading their PDF and editing AI-system components stay API-only for now.
+- The roadmap's browser smoke test of triage → publish is not written: this sandbox does not allow browser automation. The browser path was checked by running the API and `next start` together (pages render, `/v1/*` proxies to the API, `/v1/auth/me` returns 401 when signed out). The browser smoke test is listed as remaining.
+- `approver` gets `authorisations:write` and `assessments:approve`; without `findings:write` the only finding change allowed is `accepted_risk` with a rationale (`require_any_scope`).
+- A new scope `members:admin` (org_admin only) guards memberships and operator grants.
+
 ## M9: Production readiness (everything that needs no cloud account)
 Dockerfiles (non-root, pinned), Trivy/Syft/cosign CI, OpenTelemetry with log scrubbing, per-key rate limiting (429 + Retry-After), security headers and CORS allowlist, runbooks (backup-restore with a local timed drill, incident response, key rotation), subprocessors and data-handling docs, release workflow, OpenTofu skeleton (not applied), internal security review of M2–M8.
 
