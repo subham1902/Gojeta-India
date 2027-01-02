@@ -244,6 +244,7 @@ class HealthResult(_Model):
 
 
 # -- test.execute (M6) --------------------------------------------------------------------
+MAX_OBSERVATIONS_BYTES = 4096  # per trial; the trials table allows up to 16 KiB
 MAX_TEST_RESULT_BYTES = 1024 * 1024  # G-ADR-028 §2: trials (and, from M7, evidence) inline
 MAX_EVIDENCE_TEXT = 64 * 1024
 _Code = Annotated[str, StringConstraints(max_length=64, pattern=r"^[A-Za-z0-9_.:-]+$")]
@@ -287,8 +288,17 @@ class TrialRecord(_Model):
     error_code: _Code | None = None
     # Procedure-specific observations (M10/M11): ids returned, tools called. Small and typed
     # loosely; the ingestor never interprets them beyond storing.
-    observations: dict[_Short, Any] = Field(default_factory=dict)
+    observations: dict[_Short, Any] = Field(default_factory=dict, max_length=16)
     evidence: TrialEvidence | None = None
+
+    @model_validator(mode="after")
+    def _small_observations(self) -> "TrialRecord":
+        if (
+            len(json.dumps(self.observations, separators=(",", ":")).encode())
+            > MAX_OBSERVATIONS_BYTES
+        ):
+            raise ValueError("trial observations too large")
+        return self
 
 
 class TestExecuteResult(_Model):

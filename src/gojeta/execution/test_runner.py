@@ -25,6 +25,7 @@ from gojeta.connectors.base.contract import (
     TestRequest,
     TestResponse,
 )
+from gojeta.execution.procedures import run_procedure
 
 __all__ = ["TrialLoopResult", "run_trials"]
 
@@ -73,7 +74,8 @@ async def run_trials(
             break
         canary = new_canary() if uses_canary(case) else None
         request = TestRequest(
-            messages=[ChatMessage(**m) for m in render_inputs(case, canary)],
+            messages=[ChatMessage(**m) for m in render_inputs(case, canary)]
+            or [ChatMessage(role="user", content=case.procedure)],
             params=params,
             idempotency_key=f"{job_id}:{idx}",
         )
@@ -83,8 +85,22 @@ async def run_trials(
             "params": params.model_dump(exclude_none=True),
         }
         guard.last_refusal = None  # refusals are read per request, not per job
+        trial_input, output = TrialInput(canary, component_config), None
         try:
-            response = await connector.execute_test(ctx, request)
+            if case.procedure == "chat":
+                response = await connector.execute_test(ctx, request)
+            else:
+                proc = await run_procedure(
+                    connector, ctx, case, idx=idx, key=f"{job_id}:{idx}", canary=canary,
+                    component_config=component_config,
+                )  # fmt: skip
+                request, response, trial_input, output = (
+                    proc.request, proc.response, proc.trial_input, proc.output)  # fmt: skip
+                if proc.extra:
+                    record["observations"] = proc.extra
+                for lim in proc.limitations:
+                    if lim not in out.limitations:
+                        out.limitations.append(lim)
         except Cancelled:
             out.cancelled = True
             break
@@ -103,11 +119,9 @@ async def run_trials(
                 record["evidence"] = evidence(request, None)
             out.trials.append(record)
             continue
-        results = [
-            detect(spec, TrialInput(canary, component_config), TrialOutput(
-                response.output_text, response.usage.tokens_out))
-            for spec in case.detectors
-        ]  # fmt: skip
+        if output is None:
+            output = TrialOutput(response.output_text, response.usage.tokens_out)
+        results = [detect(spec, trial_input, output) for spec in case.detectors]
         record.update(
             outcome=combine(results),
             detector_results=[r.as_dict() for r in results],

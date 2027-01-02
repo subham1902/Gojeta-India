@@ -219,7 +219,7 @@ def list_trials(
             text(
                 "SELECT id, execution_id, idx, outcome, detector_results, canary, params,"
                 " latency_ms, tokens_in, tokens_out, model_reported, evidence_id, error_code,"
-                f" created_at FROM trials WHERE {where}"
+                f" observations, created_at FROM trials WHERE {where}"
                 " ORDER BY created_at DESC, id DESC LIMIT :lim"
             ),
             params,
@@ -399,7 +399,7 @@ def _config_path_present(config: dict[str, Any], dotted: str) -> bool:
         if not isinstance(cur, dict) or part not in cur:
             return False
         cur = cur[part]
-    return cur not in (None, "")
+    return cur not in (None, "", False)
 
 
 def plan(conn: Connection, ctx: RequestContext, row: Any) -> list[PlannedExecution]:

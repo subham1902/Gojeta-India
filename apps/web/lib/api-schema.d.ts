@@ -2662,6 +2662,13 @@ export interface components {
             latency_ms: number | null;
             /** Model Reported */
             model_reported: string | null;
+            /**
+             * Observations
+             * @default {}
+             */
+            observations: {
+                [key: string]: unknown;
+            };
             /** Outcome */
             outcome: string;
             /** Params */

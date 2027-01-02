@@ -75,15 +75,17 @@ def _store_trials(
             text(
                 "INSERT INTO trials (id, organisation_id, execution_id, idx, outcome,"
                 " detector_results, canary, params, latency_ms, tokens_in, tokens_out,"
-                " model_reported, error_code, evidence_id) VALUES (:id, :o, :e, :i, :oc,"
-                " CAST(:dr AS jsonb), :c, CAST(:p AS jsonb), :lat, :ti, :to, :m, :err, :ev)"
+                " model_reported, error_code, evidence_id, observations) VALUES (:id, :o, :e, :i, :oc,"
+                " CAST(:dr AS jsonb), :c, CAST(:p AS jsonb), :lat, :ti, :to, :m, :err, :ev,"
+                " CAST(:obs AS jsonb))"
                 " ON CONFLICT (execution_id, idx) DO NOTHING"
             ),
             {"id": new_id("trl"), "o": org, "e": execution_id, "i": t.idx, "oc": t.outcome,
              "dr": json.dumps([d.model_dump(mode="json") for d in t.detector_results]),
              "c": t.canary, "p": json.dumps(t.params), "lat": t.latency_ms,
              "ti": t.tokens_in, "to": t.tokens_out, "m": t.model_reported,
-             "err": t.error_code, "ev": evidence.get(t.idx)},
+             "err": t.error_code, "ev": evidence.get(t.idx),
+             "obs": json.dumps(t.observations)},
         )  # fmt: skip
         outcomes.append(t.outcome)
     return outcomes

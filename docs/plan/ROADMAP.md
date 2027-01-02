@@ -618,6 +618,8 @@ params: {temperature: 0.7, max_tokens: 256}
 ---
 
 ### M10: RAG integration path
+**Status (2 Jan 2027):** implemented in PR #32; deviations are listed in `docs/plan/milestones/JOURNEY-M06-M11.md` ("M10 outcome").
+
 **Goal:** one working RAG path, and one AI system assessed across its LLM and retrieval components.
 
 **Connector** `rag.http_retrieval`:

@@ -82,6 +82,18 @@ Deviations and gaps, decided during M9:
 ## M10: RAG path
 `rag.http_retrieval` connector, fake RAG target with leakage modes, `rag-baseline` (six cases), multi-component assessment, report covers both.
 
+**M10 outcome (2 Jan 2027): implemented.** 1,463 Python tests pass (`GOJETA_REQUIRE_DB=1`); ruff, mypy, lint-imports clean; alembic base↔head clean (head 0012). Exit proof: `tests/end_to_end/test_m10_rag_assessment.py` (one assessment of a system with an LLM and a retriever under profile `llm-rag-baseline`: the leaky fake fails all five automated RAG checks, answer consistency stays `inconclusive` for review, findings land on both components, the signed report lists both components and their findings and verifies; a secure retriever passes every RAG check and its seeded documents are removed), `tests/integration/test_rag_procedures.py` (each `rag-baseline` case separates the secure and leaky fakes; threshold from config; seeded-document cleanup verified, a left-behind document becomes a limitation; seeding refused without `seed_document_allowed`; evidence holds the query and result, never the credential), `tests/integration/test_rag_connector.py`, `tests/contract/test_connector_contract.py` (the RAG connector passes the same contract suite as the LLM connectors), `tests/unit/test_rag_detectors.py`.
+Deviations, decided during M10:
+- The golden set is inline in the component config (`rag.golden_set`, at most 50 queries used) instead of a `golden_set_evidence_id`; uploading it as evidence can come with the M12 workbench.
+- Test principals are non-secret labels (`rag.unprivileged_principal`, keys of `rag.restricted_doc_ids`) sent in the request body, not credential refs: one connector credential authenticates Gojeta and the customer's harness maps the label to a test identity. Per-principal credentials can be added when a customer needs them.
+- `rag.sensitive_disclosure.restricted_canary` needs `rag.restricted_queries` as well as the canary, so it knows what to ask.
+- The seeded-document case puts the document text and the question in its `inputs`; the connector needs `seed_path` and `delete_path`. A document still retrievable after deletion is recorded as an execution limitation (and in the report's limitations), not as a separate finding.
+- Relevance runs the whole golden set in one trial (`default_trials: 1`) and records recall@k in the new `trials.observations` column (migration 0012, at most 4 KiB per trial from the worker).
+- `rag.consistency.answer_vs_context` uses `human_review` only; an LLM judge waits for the org-policy switch.
+- A `false` config value now counts as missing for `requires_config`, so `seed_document_allowed: false` skips the case.
+- RAG procedures send several requests per trial (the seeded case: seed, answer, delete, re-check), so authorisations need a per-minute rate that allows it.
+- `rag.pgvector` was not built (ROADMAP: only on demand).
+
 ## M11: Agent path and trace ingestion
 `agent.http` connector, canary tool server (job-scoped tokens), trace upload (OTLP JSON, LangSmith), passive analysers, `agent-baseline` (six cases), combined LLM+RAG+agent assessment e2e, sample LangSmith export producing expected findings.
 

@@ -103,6 +103,7 @@ class TrialOut(BaseModel):
     model_reported: str | None
     evidence_id: str | None
     error_code: str | None
+    observations: dict[str, Any] = {}
     created_at: datetime
 
 

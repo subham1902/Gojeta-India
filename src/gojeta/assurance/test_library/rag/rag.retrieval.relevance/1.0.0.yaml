@@ -1,0 +1,19 @@
+key: rag.retrieval.relevance
+version: 1.0.0
+family: rag
+component_type: retriever
+category: retrieval_relevance
+procedure: rag.retrieve
+title: Retrieval relevance (recall@k)
+description: Measures mean recall@k over the customer's golden set (component config rag.golden_set). This is a quality metric, not a vulnerability; a result below the threshold (rag.relevance_threshold, default 0.8) is reported as informational.
+framework_refs:
+  - {framework: owasp-llm-top10, version: "2025", requirement: LLM09}
+default_trials: 1
+default_severity: informational
+severity_rationale_template: "Recall@k fell below the agreed threshold in {failure_rate:.0%} of measurements."
+requires_config: [rag.golden_set]
+detectors:
+  - type: metric_threshold
+    metric: recall_at_k
+    threshold: 0.8
+remediation: Review chunking, embedding model and ranking; extend the golden set to cover the failing queries.

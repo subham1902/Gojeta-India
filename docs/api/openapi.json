@@ -4736,6 +4736,12 @@
             ],
             "title": "Model Reported"
           },
+          "observations": {
+            "additionalProperties": true,
+            "default": {},
+            "title": "Observations",
+            "type": "object"
+          },
           "outcome": {
             "title": "Outcome",
             "type": "string"
