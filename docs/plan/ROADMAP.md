@@ -392,6 +392,8 @@ _Status: implemented, in review (PR #31); see `docs/plan/STATUS.md`._
 ---
 
 ### M6: Assessments and execution engine
+_Status: implemented in PR #32; deviations in `milestones/JOURNEY-M06-M11.md`._
+
 **Goal:** an authorised assessment of the LLM component runs a versioned test profile in the isolated worker, with repeated trials, detectors, enforced limits and an emergency stop.
 
 **Prerequisite:** G-ADR-022 decided (build vs integrate). The spec below is the "own library" path; any engine adapters must produce the same `Trial` model.

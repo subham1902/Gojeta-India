@@ -198,6 +198,7 @@ def run_cli(argv: Sequence[str] | None = None, *, admin_url: str | None = None) 
         "gen-job-keys", help="print new job signing and worker grant keys (stdout only)"
     )
     gen.add_argument("--key-id", default="k1")
+    sub.add_parser("sync-library", help="mirror the YAML test library into the database (owner)")
     exp = sub.add_parser("export-openapi", help="write the OpenAPI schema as deterministic JSON")
     exp.add_argument("--out", default="docs/api/openapi.json")
     args = parser.parse_args(argv)
@@ -231,6 +232,16 @@ def run_cli(argv: Sequence[str] | None = None, *, admin_url: str | None = None) 
             print(f"rotate-kek failed: {type(e).__name__}", file=sys.stderr)
             return 1
         print(f"rotate-kek: re-encrypted {count}")
+    elif args.command == "sync-library":
+        from gojeta.common.config import get_settings, require_migration_url
+        from gojeta.control_plane.assessments.library_sync import LibraryConflict, sync_library
+
+        try:
+            res = sync_library(require_migration_url(get_settings()))
+        except LibraryConflict as e:
+            print(f"sync-library failed: {e}", file=sys.stderr)
+            return 1
+        print(f"sync-library: {res.cases_inserted} cases, {res.profiles_inserted} profiles")
     elif args.command == "gen-job-keys":
         sys.stdout.write(gen_job_keys(args.key_id))
     elif args.command == "export-openapi":

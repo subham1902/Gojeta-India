@@ -14,7 +14,7 @@ user admin on #@ADMIN@ ~* &* +@all
 # and read depths (no MULTI: it sends no pipelines); set kill-switch and
 # revocation markers; the dispatcher's clear-suspend Lua reads and deletes a connector
 # kill switch (DEL is limited to killswitch:connector:*; revocation markers are never deleted).
-user api on #@API@ resetchannels -@all +ping +client|setinfo +client|setname ~jobs:* ~results +xgroup|create +xlen (~jobs:connector.validate ~jobs:compose-probe +xadd) (~killswitch:* ~revoked:* +set) (~killswitch:connector:* +get +del +eval)
+user api on #@API@ resetchannels -@all +ping +client|setinfo +client|setname ~jobs:* ~results +xgroup|create +xlen (~jobs:connector.validate ~jobs:test.execute ~jobs:compose-probe +xadd) (~killswitch:* ~revoked:* +set) (~killswitch:connector:* +get +del +eval)
 # Scheduler: enqueue health jobs only (XADD only on jobs:connector.health and the self-test
 # stream). No kill-switch or revocation access.
 user scheduler on #@SCHEDULER@ resetchannels -@all +ping +client|setinfo +client|setname ~jobs:* ~results +xgroup|create +xlen (~jobs:connector.health ~jobs:compose-probe +xadd)

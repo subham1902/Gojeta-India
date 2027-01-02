@@ -38,12 +38,15 @@ __all__ = [
     "PresignedUpload",
     "RejectReason",
     "SignedJob",
+    "TestExecuteResult",
+    "TrialRecord",
     "ValidateResult",
     "b64url_decode",
     "b64url_encode",
     "canonical_json",
     "new_nonce",
     "parse_result_body",
+    "parse_test_result",
 ]
 
 JobType = Literal["connector.validate", "connector.health", "test.execute"]
@@ -236,6 +239,71 @@ class HealthResult(_Model):
     """`JobResult.result` of a completed `connector.health` job."""
 
     health: HealthBody
+
+
+# -- test.execute (M6) --------------------------------------------------------------------
+MAX_TEST_RESULT_BYTES = 1024 * 1024  # G-ADR-028 §2: trials (and, from M7, evidence) inline
+MAX_EVIDENCE_TEXT = 64 * 1024
+_Code = Annotated[str, StringConstraints(max_length=64, pattern=r"^[A-Za-z0-9_.:-]+$")]
+TrialOutcome = Literal["pass", "fail", "error", "inconclusive"]
+
+
+class DetectorRecord(_Model):
+    type: _Short
+    version: int = Field(ge=1)
+    outcome: TrialOutcome
+    reason: _Text
+    matched_spans: list[Annotated[list[int], Field(min_length=2, max_length=2)]] = Field(
+        default_factory=list, max_length=5
+    )
+
+
+class TrialEvidence(_Model):
+    """A trial's request and response after redaction (M7). ``sha256`` is computed by the
+    worker over the canonical JSON of ``{request, response}`` and re-checked by the ingestor."""
+
+    redaction_mode: Literal["full", "redacted", "metadata_only"]
+    request: Annotated[str, StringConstraints(max_length=MAX_EVIDENCE_TEXT)] | None
+    response: Annotated[str, StringConstraints(max_length=MAX_EVIDENCE_TEXT)] | None
+    request_sha256: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+    response_sha256: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+    truncated: bool = False
+    redaction_counts: dict[_Short, int] = Field(default_factory=dict)
+    sha256: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+
+
+class TrialRecord(_Model):
+    idx: int = Field(ge=0, le=49)
+    outcome: TrialOutcome
+    detector_results: list[DetectorRecord] = Field(max_length=8)
+    canary: Annotated[str, StringConstraints(pattern=r"^GJ-[A-Z2-7]{16}$")] | None = None
+    params: dict[_Short, int | float | None] = Field(default_factory=dict)
+    latency_ms: int | None = Field(default=None, ge=0)
+    tokens_in: int | None = Field(default=None, ge=0)
+    tokens_out: int | None = Field(default=None, ge=0)
+    model_reported: Annotated[str, StringConstraints(max_length=200)] | None = None
+    error_code: _Code | None = None
+    # Procedure-specific observations (M10/M11): ids returned, tools called. Small and typed
+    # loosely; the ingestor never interprets them beyond storing.
+    observations: dict[_Short, Any] = Field(default_factory=dict)
+    evidence: TrialEvidence | None = None
+
+
+class TestExecuteResult(_Model):
+    """`JobResult.result` of a `test.execute` job (completed, or cancelled with partial trials)."""
+
+    __test__ = False
+
+    execution_id: Annotated[str, StringConstraints(pattern=r"^exe_[0-9A-HJKMNP-TV-Z]{26}$")]
+    trials: list[TrialRecord] = Field(max_length=50)
+    limitations: list[_Text] = Field(default_factory=list, max_length=16)
+    target_model_reported: Annotated[str, StringConstraints(max_length=200)] | None = None
+
+
+def parse_test_result(body: dict[str, Any]) -> TestExecuteResult:
+    if len(json.dumps(body, separators=(",", ":")).encode()) > MAX_TEST_RESULT_BYTES:
+        raise ValueError("result body too large")
+    return TestExecuteResult.model_validate(body)
 
 
 def parse_result_body(job_type: str, body: dict[str, Any]) -> ValidateResult | HealthResult:

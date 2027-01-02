@@ -476,6 +476,19 @@ def delete_component(
     ).first()
     if has_children is not None:
         raise ApiError(ErrorCode.CONFLICT, "Remove or re-parent this component's children first.")
+    tested = conn.execute(
+        text(
+            "SELECT 1 FROM test_executions WHERE component_id = :id"
+            " AND organisation_id = :org LIMIT 1"
+        ),
+        {"id": component_id, "org": ctx.organisation_id},
+    ).first()
+    if tested is not None:
+        # ON DELETE RESTRICT (owner decision, 1 Jan 2027): assessment history keeps it.
+        raise ApiError(
+            ErrorCode.CONFLICT,
+            "An assessment tested this component; set in_scope to false instead of deleting it.",
+        )
     conn.execute(
         text(
             "DELETE FROM system_components"

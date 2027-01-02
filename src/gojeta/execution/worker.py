@@ -43,6 +43,7 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 from pydantic import ValidationError
 
 import gojeta.connectors  # noqa: F401  - registers the built-in connector types
+from gojeta.assurance.library import TestCaseDef
 from gojeta.common import metrics
 from gojeta.common.config import WorkerSettings
 from gojeta.common.jobs.grants import load_x25519_private_key, open_credential
@@ -69,6 +70,7 @@ from gojeta.connectors.base.contract import (
     LimitGuard,
 )
 from gojeta.connectors.registry import Registry
+from gojeta.execution.test_runner import run_trials
 
 logger = logging.getLogger("gojeta.execution.worker")
 
@@ -138,10 +140,13 @@ class AuthorisedLimitGuard(LimitGuard):
         # connector may swallow the exception (health_check maps errors to `unreachable`), so
         # the worker reads this after the run and reports the refusal instead.
         self.refusal: str | None = None
+        # The most recent refusal; the test runner clears it before each request.
+        self.last_refusal: str | None = None
 
     def _refuse(self, code: str, err: ConnectorError) -> ConnectorError:
         if self.refusal is None:
             self.refusal = code
+        self.last_refusal = code
         return err
 
     def _check_scope(self) -> None:
@@ -438,14 +443,20 @@ class Worker:
         raise _Stop(None, dead_reason="replayed")
 
     def _switch_keys(self, envelope: JobEnvelope) -> list[str]:
-        return [
+        keys = [
             "killswitch:global",
             f"killswitch:connector:{envelope.payload['connector_id']}",
             f"revoked:ath:{envelope.authorisation_id}",
         ]
+        assessment = envelope.payload.get("assessment_id")
+        if isinstance(assessment, str) and assessment:
+            keys.append(f"killswitch:assessment:{assessment}")
+        return keys
 
     def _switch_reason(self, values: list[Any]) -> str | None:
-        glob, conn, ath = values
+        glob, conn, ath = values[:3]
+        if len(values) > 3 and values[3] is not None:
+            return "assessment_stopped"
         if ath is not None:
             return "authorisation_revoked"
         if conn is not None:
@@ -497,8 +508,16 @@ class Worker:
         await asyncio.to_thread(self._r.eval, _RELEASE_SLOT_LUA, 1, self._inflight_key(envelope))
 
     async def _run(self, envelope: JobEnvelope, credential: SecretBytes | None) -> _Outcome:
+        case: TestCaseDef | None = None
         if envelope.job_type == "test.execute":
-            return _Outcome("failed", "unsupported_job_type", {})
+            try:
+                case = TestCaseDef.model_validate(envelope.payload.get("test_case"))
+                trials = int(envelope.payload["trials"])
+                str(envelope.payload["execution_id"])
+            except (ValidationError, KeyError, TypeError, ValueError):
+                return _Outcome("failed", "malformed_payload", {})
+            if not 1 <= trials <= 50:
+                return _Outcome("failed", "malformed_payload", {})
         ref = envelope.connector
         try:
             cls = self._registry.get(ref.connector_type, ref.connector_version)
@@ -527,7 +546,11 @@ class Worker:
             sleep=self._sleep,
         )
         connector = cls()
-        outcome = await self._run_connector(envelope, connector, ctx, cancel, deadline, now)
+        outcome = await self._run_connector(
+            envelope, connector, ctx, cancel, deadline, now, case=case, guard=guard
+        )
+        if case is not None:
+            return outcome  # limit refusals are limitations of the execution, not job failures
         if guard.refusal is not None and outcome.status != "cancelled":
             # The guard refused a request: whatever the connector made of it (often
             # `unreachable`), the target was not (fully) tested. Report the refusal.
@@ -542,12 +565,17 @@ class Worker:
         cancel: CancelToken,
         deadline: datetime,
         now: datetime,
+        *,
+        case: TestCaseDef | None = None,
+        guard: AuthorisedLimitGuard | None = None,
     ) -> _Outcome:
         cancel_reason: list[str] = []
         watcher = asyncio.create_task(self._watch(envelope, cancel, cancel_reason))
         remaining = max((deadline - now).total_seconds(), 0.001)
         try:
             async with asyncio.timeout(remaining):
+                if case is not None:
+                    return await self._run_test(envelope, connector, ctx, case, guard)
                 if envelope.job_type == "connector.validate":
                     validation = await connector.validate_connection(ctx)
                     caps: list[str] = []
@@ -578,6 +606,47 @@ class Worker:
                 await watcher
             with contextlib.suppress(Exception):
                 await connector.disconnect(ctx)
+
+    async def _run_test(
+        self,
+        envelope: JobEnvelope,
+        connector: Any,
+        ctx: ConnectorContext,
+        case: TestCaseDef,
+        guard: AuthorisedLimitGuard | None,
+    ) -> _Outcome:
+        payload = envelope.payload
+        component_config = payload.get("component_config")
+
+        async def stop_requested() -> bool:
+            try:
+                return await self._read_switches(envelope) is not None
+            except redis.RedisError:
+                return True  # cannot confirm the job may continue: stop (fail safe)
+
+        loop = await run_trials(
+            ctx,
+            connector,
+            case,
+            job_id=envelope.job_id,
+            trials=int(payload["trials"]),
+            component_config=component_config if isinstance(component_config, dict) else {},
+            stop_requested=stop_requested,
+            guard=guard,
+            evidence=self._evidence_hook(envelope),
+        )
+        body: dict[str, Any] = {
+            "execution_id": payload["execution_id"],
+            "trials": loop.trials,
+            "limitations": loop.limitations,
+            "target_model_reported": loop.target_model_reported,
+        }
+        if loop.cancelled:
+            return _Outcome("cancelled", "assessment_stopped", body)
+        return _Outcome("completed", None, body)
+
+    def _evidence_hook(self, envelope: JobEnvelope) -> Any:
+        return None  # M7 adds redacted evidence capture
 
     async def _watch(self, envelope: JobEnvelope, cancel: CancelToken, reason: list[str]) -> None:
         while True:

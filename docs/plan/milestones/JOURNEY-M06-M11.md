@@ -25,6 +25,16 @@ Owner decisions already in force that M6 must honour: pin in-scope connectors (a
 7. **API:** assessments, executions, trials, test profiles/cases, admin kill switch (`admin:killswitch`).
 8. **Tests:** detector units, aggregation, state table, e2e against fake target (`leak_canary` fails, `refuse` passes), limits, idempotent execute, unauthorised execute.
 
+**M6 outcome (2 Jan 2027): implemented.** 1,324 tests pass (`GOJETA_REQUIRE_DB=1`), ruff, mypy, lint-imports clean, alembic base↔head clean. Exit proof: `tests/end_to_end/test_m6_assessment.py` (leaking target fails, refusing target passes, unapproved/revoked execute is 403 with no job, idempotent execute, pins, cancel, budget limit), `tests/integration/test_worker_test_execute.py` (exactly 3 requests under `max_requests_total=3`, stop within one request), `tests/unit/test_detectors.py` (G-ADR-016 thresholds), `tests/unit/test_assessment_state.py` (every transition).
+Deviations, decided during M6:
+- `queued → running` happens when `/execute` issues the jobs, not when a worker claims the first one (the control plane never sees a claim).
+- `execution_jobs.status` uses the ingestor's vocabulary (`issued, completed, failed, cancelled, discarded`) rather than `queued/claimed/dead`.
+- Detectors run in the worker; the control plane recomputes outcome, failure rate and confidence from trial outcomes.
+- `canary_leak` takes `value_from: config:<path>` for the system-prompt marker instead of a new detector type.
+- An empty `allowed_categories` allows nothing: the authorisation must list each category explicitly.
+- The two-step approval for destructive tests is implemented but untested in M6 (no destructive case in `llm-baseline`); M10's seeded-document case exercises it.
+- The Redis `api` user may now XADD to `jobs:test.execute` (ACL template); like `jobs:connector.validate`, it can therefore trim that stream.
+
 ## M7: Findings, evidence, reports, Slice A
 1. Redaction (`gojeta.assurance.redaction`): emails, phones (+91), Aadhaar (Verhoeff), PAN, Luhn cards, secret-like strings; modes full/redacted/metadata_only.
 2. Object store (`LocalObjectStore`, `S3ObjectStore`), evidence table, evidence in results (G-ADR-028 §2), verify endpoint, authorisation document upload.

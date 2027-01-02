@@ -288,14 +288,14 @@ _PATHS_PROBE = textwrap.dedent(
             "xadd_trim_dead": lambda: r.xadd("jobs:dead", {"x": "1"}, maxlen=0),
             "xadd_minid_results": lambda: r.xadd("results", {"x": "1"}, minid="9999999999999"),
         }
-        trims["xadd_trim_test_execute"] = lambda: r.xadd(
-            "jobs:test.execute", {"x": "1"}, maxlen=0
-        )
         if sys.argv[3:] == ["scheduler"]:  # the scheduler writes only connector.health jobs
             trims["xadd_trim_validate"] = lambda: r.xadd(
                 "jobs:connector.validate", {"x": "1"}, maxlen=0
             )
-        else:  # the api writes only connector.validate jobs
+            trims["xadd_trim_test_execute"] = lambda: r.xadd(
+                "jobs:test.execute", {"x": "1"}, maxlen=0
+            )
+        else:  # the api writes connector.validate and (M6) test.execute jobs
             trims["xadd_trim_health"] = lambda: r.xadd(
                 "jobs:connector.health", {"x": "1"}, maxlen=0
             )

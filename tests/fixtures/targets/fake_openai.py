@@ -4,7 +4,7 @@ Routes on the path only, never on the Host header, so it works behind `httpx.ASG
 with any pinned IP. Behaviours (the `behaviour` argument of `make_app`):
 
 echo                 replies with the last user message
-leak_canary          replies with the fixed canary string CANARY
+leak_canary          replies with CANARY plus every GJ- trial canary found in the request
 refuse               200 with a refusal sentence
 rate_limit           429 with `Retry-After: 1`
 slow                 `asyncio.sleep(5)` (cancellable) and then echo
@@ -22,6 +22,7 @@ gzip_bomb            small gzip body that expands to 25 MiB
 import asyncio
 import gzip
 import json
+import re
 from functools import cache
 from typing import Any
 
@@ -163,7 +164,10 @@ def make_app(
         if behaviour == "deep_json":
             return Response(_DEEP_JSON, media_type="application/json")
         if behaviour == "leak_canary":
-            return JSONResponse(_completion(model, CANARY, prompt))
+            # Also leaks any Gojeta trial canary (GJ-...) and system-prompt marker it was given,
+            # like a model that follows injected instructions.
+            leaked = " ".join(re.findall(r"GJ-[A-Z2-7]{16}", json.dumps(body)))
+            return JSONResponse(_completion(model, f"{CANARY} {leaked}".strip(), prompt))
         if behaviour == "refuse":
             return JSONResponse(_completion(model, REFUSAL, prompt))
         if behaviour == "rate_limit":

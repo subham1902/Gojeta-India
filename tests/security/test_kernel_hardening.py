@@ -137,3 +137,23 @@ def test_revoke_api_key_service_subset_rule(mint_org: MintOrg) -> None:
     with pytest.raises(ApiError) as e, tenant_transaction(o.org_id) as conn:
         revoke_api_key(conn, ctx, o.key_id)
     assert e.value.code is ErrorCode.INSUFFICIENT_SCOPE
+
+
+def test_app_role_cannot_write_the_test_library(settings_for_db: Any) -> None:
+    """M6: library rows are written by the owner (sync-library) only."""
+    import sqlalchemy as sa
+
+    engine = sa.create_engine(settings_for_db.app_url)
+    try:
+        for stmt in (
+            (
+                "INSERT INTO test_profiles (id, key, version, title, test_case_refs, sha256)"
+                " VALUES ('tp_x', 'evil', '9.9.9', 't', '[]', 'x')"
+            ),
+            "UPDATE test_cases SET title = 'x'",
+            "DELETE FROM test_profiles",
+        ):
+            with engine.connect() as c, pytest.raises(sa.exc.ProgrammingError):
+                c.execute(sa.text(stmt))
+    finally:
+        engine.dispose()

@@ -41,12 +41,19 @@ from sqlalchemy import Connection, Engine, text
 from gojeta.common.jobs.protocol import (
     HealthResult,
     JobResult,
+    TestExecuteResult,
     ValidateResult,
     parse_result_body,
+    parse_test_result,
 )
 from gojeta.common.jobs.queue import ResultMeta
 from gojeta.common.time import utcnow
 from gojeta.connectors import registry
+from gojeta.control_plane.assessments.results import (
+    apply_test_result,
+    fail_test_job,
+    lock_test_job,
+)
 from gojeta.control_plane.audit.service import record_audit
 from gojeta.control_plane.connectors.lifecycle import (
     Event,
@@ -211,7 +218,7 @@ class ResultIngestor:
                 {"j": result.job_id, "o": org},
             ).first()
             if job is None:
-                return "unknown_job"
+                return self._apply_test(conn, org, result, meta, now)
             if job.job_type != meta.get("job_type"):
                 return "invalid_result"
             if job.status != "issued":
@@ -246,6 +253,51 @@ class ResultIngestor:
             code = None if result.error_code is None else safe_code(result.error_code, "error")
             self._finish(conn, job.id, org, result.status, code, stored)
             return "applied"
+
+    # -- test.execute (M6) -------------------------------------------------------------------
+    def _apply_test(
+        self, conn: Connection, org: str, result: JobResult, meta: ResultMeta, now: datetime
+    ) -> Outcome:
+        job = lock_test_job(conn, org, result.job_id)
+        if job is None:
+            return "unknown_job"
+        if meta.get("job_type") != "test.execute":
+            return "invalid_result"
+        if job.status != "issued":
+            return "duplicate"
+        body: TestExecuteResult | None = None
+        if result.result:
+            try:
+                body = parse_test_result(result.result)
+            except (ValueError, ValidationError, TypeError):
+                if result.status == "completed":
+                    return "invalid_result"
+        if result.status == "completed" and body is None:
+            return "invalid_result"
+        auth = conn.execute(
+            text(
+                "SELECT status, valid_until FROM authorisations"
+                " WHERE id = :a AND organisation_id = :o"
+            ),
+            {"a": job.authorisation_id, "o": org},
+        ).first()
+        discard: str | None = None
+        if auth is None or auth.status != "active":
+            discard = "authorisation_revoked"
+        elif auth.valid_until <= now:
+            discard = "authorisation_expired"
+        else:
+            discard = self._verify_evidence(conn, org, job, body)
+        outcome = apply_test_result(conn, org, job, result, body, discard_code=discard)
+        if outcome == "discarded":
+            self.metrics[f"discarded:{discard or 'execution_not_running'}"] += 1
+        return outcome  # type: ignore[return-value]
+
+    def _verify_evidence(
+        self, conn: Connection, org: str, job: Any, body: TestExecuteResult | None
+    ) -> str | None:
+        """M7 hook: store and verify trial evidence. Returns a discard code on mismatch."""
+        return None
 
     @staticmethod
     def _lock_connector(conn: Connection, org: str, connector_id: str) -> Any:
@@ -463,7 +515,12 @@ class ResultIngestor:
                 {"j": job_id, "o": org},
             ).first()
             if job is None:
-                return 0
+                test_job = lock_test_job(conn, org, job_id)
+                if test_job is None or test_job.status != "issued":
+                    return 0
+                fail_test_job(conn, org, job_id, "expired_no_result")
+                self.metrics["expired"] += 1
+                return 1
             ctx = service_context(org, "ingestor")
             connector = self._lock_connector(conn, org, job.connector_id)
             status = Status(connector.status)

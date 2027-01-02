@@ -95,6 +95,9 @@ def migrated_db() -> Iterator[TestDb]:
         cfg.set_main_option("script_location", str(ROOT / "infrastructure" / "migrations"))
         cfg.attributes["url"] = owner_url
         command.upgrade(cfg, "head")
+        from gojeta.control_plane.assessments.library_sync import sync_library
+
+        sync_library(owner_url)
         yield TestDb(app_url=app_url, owner_url=owner_url, admin_url=admin_url, name=name)
     finally:
         with psycopg.connect(_dsn(admin_base), autocommit=True) as c:
@@ -146,11 +149,13 @@ _IDEMPOTENT_POSTS = {
     "/v1/authorisations",
     "/v1/connectors",
     "/v1/ai-systems",
+    "/v1/assessments",
 }
 _IDEMPOTENT_ACTIONS = (
     ("/v1/authorisations/", ("/revoke",)),
     ("/v1/connectors/", ("/validate", "/suspend", "/revoke")),
     ("/v1/ai-systems/", ("/components",)),
+    ("/v1/assessments/", ("/submit", "/approve", "/execute", "/cancel")),
 )
 
 

@@ -2,7 +2,7 @@
 
 The worker enforces three Redis markers before it opens a job's credential, and again every 0.5 s while a connector call runs (`gojeta.execution.worker`). The database-side checks in the dispatcher and the result ingestor still apply; the markers make a stop take effect within a second instead of at the next dispatch or ingest.
 
-An operator API for the global switch is deferred to M8. Until then, set and clear it with `redis-cli` as the Redis `admin` user, as described below. Connector markers are normally set by the API (suspend and revoke), and revocation markers by revoking an authorisation. Use `redis-cli` for those only to inspect them or to recover from a failed commit.
+Since M6 an operator key (Gojeta organisation, scope `admin:killswitch`) can engage or release the global switch and a per-assessment stop with `POST /v1/admin/killswitch {"scope": "global"|"assessment", "assessment_id"?, "engaged": bool}`; each call is audited. Cancelling an assessment sets `killswitch:assessment:{id}` (7 h TTL) before the cancel commits. The `redis-cli` procedure below still works as a fallback. Connector markers are normally set by the API (suspend and revoke), and revocation markers by revoking an authorisation. Use `redis-cli` for those only to inspect them or to recover from a failed commit.
 
 ## The markers
 

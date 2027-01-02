@@ -91,21 +91,34 @@ class PendingJob:
     expires_at: datetime
     nonce: str = field(repr=False)
     clear_suspend_killswitch: bool = False
+    # test.execute (M6): extra payload fields and the per-job request cap.
+    payload_extra: dict[str, Any] = field(default_factory=dict, repr=False)
+    max_requests: int | None = None
+    table: str = "connector_jobs"
 
 
-def limits_for(job_type: JobType, a: AuthorisationOut) -> JobLimits:
+TEST_DEADLINE_S = 30 * 60
+
+
+def limits_for(
+    job_type: JobType, a: AuthorisationOut, max_requests: int | None = None
+) -> JobLimits:
     """Per-job limits derived from the authorisation (G-ADR-018): small caps for connector
-    jobs, plus the authorisation's scope and totals for the worker to enforce."""
-    cap = MAX_REQUESTS.get(job_type, 1)
-    tokens = MAX_TOKENS_PER_JOB
-    if a.max_tokens_total is not None:
-        tokens = min(tokens, a.max_tokens_total)
+    jobs, plus the authorisation's scope and totals for the worker to enforce. Test jobs get
+    a request cap sized to their trials; their token use is bounded only by the
+    authorisation's cumulative token budget."""
+    cap = max_requests if max_requests is not None else MAX_REQUESTS.get(job_type, 1)
+    tokens: int | None = MAX_TOKENS_PER_JOB
+    if job_type == "test.execute":
+        tokens = a.max_tokens_total
+    elif a.max_tokens_total is not None:
+        tokens = min(MAX_TOKENS_PER_JOB, a.max_tokens_total)
     return JobLimits(
         max_requests=min(cap, a.max_requests_total),
         max_tokens=tokens,
         rate_limit_per_minute=a.rate_limit_per_minute,
         max_concurrency=a.max_concurrency,
-        deadline_s=DEADLINE_S,
+        deadline_s=TEST_DEADLINE_S if job_type == "test.execute" else DEADLINE_S,
         target_allowlist=list(a.target_allowlist),
         valid_until=a.valid_until,
         allowed_windows=list(a.allowed_windows),
@@ -175,6 +188,12 @@ def record_job(
 
 def mark_dispatch_failed(pending: PendingJob, ctx: RequestContext, error_code: str) -> None:
     """Job -> failed; a validating connector -> failed (event `job_failed`). Idempotent."""
+    if pending.table == "execution_jobs":
+        from gojeta.control_plane.assessments.results import fail_test_job
+
+        with tenant_transaction(pending.organisation_id) as conn:
+            fail_test_job(conn, pending.organisation_id, pending.job_id, error_code)
+        return
     with tenant_transaction(pending.organisation_id) as conn:
         hit = conn.execute(
             text(
@@ -269,8 +288,8 @@ class Dispatcher:
                 config=pending.config,
             ),
             credential_grant=grant,
-            payload={"connector_id": pending.connector_id},
-            limits=limits_for(pending.job_type, pending.authorisation),
+            payload={"connector_id": pending.connector_id, **pending.payload_extra},
+            limits=limits_for(pending.job_type, pending.authorisation, pending.max_requests),
             evidence_uploads=[],
             issued_at=pending.issued_at,
             expires_at=pending.expires_at,
