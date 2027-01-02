@@ -1,6 +1,6 @@
 # G-ADR-026: Device sensor for outbound data, exposure paths and agent permissions
 
-**Status:** Proposed, 2 Jan 2027. Waiting on the human owner. Nothing in this ADR may be built until it is accepted and its milestone placement is chosen. Design detail: [`../architecture/device-sensor.md`](../architecture/device-sensor.md).
+**Status:** Proposed, 2 Jan 2027. **Placement chosen by the owner on 2 Jan 2027: after M13** (the customer-side runner). Acceptance of the design and the Rust-or-Go choice are still open; nothing here may be built before acceptance, and in any case not before M13 is done. Design detail: [`../architecture/device-sensor.md`](../architecture/device-sensor.md).
 
 ## Context
 On 2 Jan 2027 the owner asked for a connector that can connect to any device (laptop, phone, PC) and find:
@@ -43,7 +43,7 @@ Every connector so far reaches an AI system over its API from Gojeta's side (G-A
 
 ## Impact
 - **Scope:** if accepted, devices become a post-v0.1 product line. G-ADR-006 and G-ADR-021 stay as they are for v0.1.
-- **Roadmap:** new milestones D1–D4 (in the design doc), placed where the owner chooses. The recommended placement is after M13, because D1 reuses M13's enrolment and identity code.
+- **Roadmap:** new milestones D1–D4 (in the design doc), placed after M13 (owner's choice, 2 Jan 2027), because D1 reuses M13's enrolment and identity code. They go on the milestone table once this ADR is accepted.
 - **Enumerations (ROADMAP §1.8) gain:** connector family `device`, evidence kind `device_snapshot`, prefix `dev` (and `dsn` for snapshots).
 - **Scopes gain:** `devices:read|write`, plus `devices:enrol`, held by org admins only.
 - **Open decisions added to G-ADR-019:** sensor code signing and update channel (Authenticode certificate, Apple Developer ID and Endpoint Security entitlement request), and the device-monitoring consent text and lawful basis (DPDP Act 2023 and Rules to be checked against the source before any client use).

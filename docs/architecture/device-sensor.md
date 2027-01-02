@@ -1,6 +1,6 @@
 # Device sensor: design and milestone plan (proposal)
 
-**Status:** proposal for [G-ADR-026](../adr/G-ADR-026.md), written 2 Jan 2027. Not accepted; nothing here is to be built until the owner accepts the ADR and picks a placement.
+**Status:** proposal for [G-ADR-026](../adr/G-ADR-026.md), written 2 Jan 2027. Not yet accepted. Placement chosen: after M13. Nothing here is to be built until the owner accepts the ADR.
 
 ## 1. What the owner asked for
 > a security connector able to connect to any device (laptop, phone, PC) … find all the data that is going out from a device to the internet, the possible ways that are open which can lead to that, and permissions allowed to autonomous agents.
@@ -121,13 +121,12 @@ Sources:
 | D3 | **Android** sensor (VpnService, enterprise distribution) | D1 | Per-app flows on an emulator attributed to the right UID; coexistence with a second VPN is documented |
 | D4 | **iOS** on supervised devices, or an MDM/EDR integration connector (`device.edr`) instead | D1; a customer with MDM | Decided when reached: build the iOS filter only if a customer has supervised devices; otherwise ingest from their MDM/EDR |
 
-**Placement options** (the owner chooses; recommendation first):
+**Placement: after M13, chosen by the owner on 2 Jan 2027 (option 1 below).** The options considered were:
 1. **After M13** (v0.2, alongside M14/M15). D1 reuses M13's enrolment code and v0.1 is not delayed. *Recommended.*
 2. **A local-only Windows prototype now**, in `sensors/desktop/`, that prints a JSON report and does not talk to the platform. It gives an early demo, is then wired in at D1, and touches no milestone. Cost: roughly the collector half of D1 is done early and the transport half waits.
 3. **Pull D1 into v0.1** (after M7). This is the fastest full integration, but it delays M8–M12 and the first paid engagement, and it needs M13's identity work pulled forward too.
 
 ## 8. Open questions for the owner
-- The placement above.
 - Rust or Go for the desktop sensor (Rust recommended, G-ADR-026 §6).
 - Who signs and distributes the sensor: an Authenticode certificate (organisation validation needed) and an Apple Developer account. Both are paid, outward-facing steps for the owner.
 - Whether the first customers' devices are company-managed (this decides whether iOS is worth anything, and how install and consent work).
