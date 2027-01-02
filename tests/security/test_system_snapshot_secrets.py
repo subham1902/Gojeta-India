@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from helpers import MintOrg, auth, owner_sql
 from systems_helpers import SYS_SCOPES, mk_connector, mk_project
 
-CREDENTIAL = "sk-PLANTED-m5-9f8e7d6c5b4a"
+CREDENTIAL = "PLANTED-m5-connector-credential"  # low entropy on purpose (gitleaks)
 BASE_URL = "https://planted-m5.example.com/v1"
 
 
