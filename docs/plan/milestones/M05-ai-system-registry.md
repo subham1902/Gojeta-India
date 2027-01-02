@@ -506,4 +506,4 @@ def test_openapi_contains_every_m5_path(): assert M5_PATHS <= paths
 - [x] No secret in snapshots, audit rows or responses (`test_snapshot_never_contains_connector_config_or_credential`)
 - [x] RLS coverage lists the three new tables; versions are append-only (Task 1 tests)
 - [x] Alembic up, down and up with head 0008; OpenAPI regenerated and the snapshot test passes
-- [ ] All quality gates pass in CI, and the PR lists each criterion with its proof
+- [x] All quality gates pass in CI, and the PR lists each criterion with its proof
