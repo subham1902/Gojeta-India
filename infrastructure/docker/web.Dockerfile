@@ -15,6 +15,10 @@ RUN pnpm --filter web build
 
 FROM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400
 ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 PORT=3000 HOSTNAME=0.0.0.0
+# The standalone server needs only node: drop the bundled npm, npx and corepack (and their
+# dependencies, which the image scan flags) from the runtime image.
+RUN rm -rf /usr/local/lib/node_modules /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
+    /usr/local/bin/yarn /usr/local/bin/yarnpkg /opt/yarn-*
 WORKDIR /app
 COPY --from=build --chown=10001:10001 /src/apps/web/.next/standalone ./
 COPY --from=build --chown=10001:10001 /src/apps/web/.next/static ./apps/web/.next/static

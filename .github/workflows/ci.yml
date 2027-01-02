@@ -33,13 +33,21 @@ jobs:
       GOJETA_API_KEY_PEPPER: ci-pepper-not-a-secret
       GOJETA_ENV: test
       GOJETA_REQUIRE_DB: "1"
-      GOJETA_PG_BIN: /usr/lib/postgresql/16/bin  # match the server for the restore drill
+      GOJETA_PG_BIN: /tmp/pg16-bin  # pg_dump/pg_restore matching the server (restore drill)
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
         with: {python-version: "3.13"}
-      - name: Report renderer system libraries (WeasyPrint) and PostgreSQL 16 client tools
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libpango-1.0-0 libpangoft2-1.0-0 postgresql-client-16
+      - name: Report renderer system libraries (WeasyPrint)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libpango-1.0-0 libpangoft2-1.0-0
+      - name: PostgreSQL 16 client tools for the restore drill (from the server's own image)
+        run: |
+          mkdir -p "$GOJETA_PG_BIN"
+          for t in pg_dump pg_restore; do
+            printf '#!/bin/sh\nexec docker run --rm --network host -e PGPASSWORD -v /tmp:/tmp postgres:16 %s "$@"\n' "$t" > "$GOJETA_PG_BIN/$t"
+            chmod +x "$GOJETA_PG_BIN/$t"
+          done
+          "$GOJETA_PG_BIN/pg_dump" --version
       - run: pip install -e ".[dev]"
       - run: ruff check .
       - run: mypy
