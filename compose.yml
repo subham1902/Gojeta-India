@@ -33,6 +33,16 @@ x-dispatch-env: &dispatch-env
   GOJETA_JOB_SIGNING_KEY_ID: ${GOJETA_JOB_SIGNING_KEY_ID:-}
   GOJETA_WORKER_JOB_PUBLIC_KEY: ${GOJETA_WORKER_JOB_PUBLIC_KEY:-}
 
+# The image's HEALTHCHECK probes the api port; background processes probe their own metrics
+# endpoint instead (port 9100 on their `queue` alias).
+x-metrics-health: &metrics-health
+  healthcheck:
+    test: ["CMD", "python", "-c", "import os,socket,urllib.request; urllib.request.urlopen('http://%s:9100/metrics' % socket.gethostbyname(os.environ['GOJETA_METRICS_BIND']), timeout=2)"]
+    interval: 10s
+    timeout: 3s
+    retries: 5
+    start_period: 10s
+
 services:
   postgres:
     image: postgres:16
@@ -88,7 +98,7 @@ services:
       redis: {condition: service_healthy}
 
   ingestor:
-    <<: *image
+    <<: [*image, *metrics-health]
     command: ["python", "-m", "gojeta.control_plane.jobs.ingestor"]
     environment:
       <<: *control-plane-env
@@ -102,7 +112,7 @@ services:
       redis: {condition: service_healthy}
 
   scheduler:
-    <<: *image
+    <<: [*image, *metrics-health]
     command: ["python", "-m", "gojeta.control_plane.scheduler"]
     environment:
       <<: *dispatch-env
@@ -116,7 +126,7 @@ services:
       redis: {condition: service_healthy}
 
   worker:
-    <<: *image
+    <<: [*image, *metrics-health]
     command: ["python", "-m", "gojeta.execution.worker"]
     # Only what the worker needs: no env_file, so no database settings can leak in.
     environment:
@@ -156,6 +166,11 @@ services:
   # https://canary.<domain>/c/<token>/<tool>; in production it sits behind its own ingress.
   canary:
     <<: *image
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8081/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
     command: ["python", "-m", "gojeta.execution.canary"]
     environment:
       REDIS_URL: redis://canary:${REDIS_CANARY_PASSWORD:?set REDIS_CANARY_PASSWORD for the canary profile}@redis:6379/0

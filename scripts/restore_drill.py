@@ -7,6 +7,10 @@ scratch database. It never touches the source database beyond reading it.
     set -a; . ./.env; set +a
     python scripts/restore_drill.py            # uses DATABASE_ADMIN_URL
 
+Use client tools of the server's major version: a newer pg_dump writes settings (such as
+`transaction_timeout` in 17) that an older server rejects on restore. Set GOJETA_PG_BIN to the
+directory holding the matching pg_dump and pg_restore (e.g. /usr/lib/postgresql/16/bin).
+
 This is a local rehearsal. The real drill (managed Postgres point-in-time recovery and
 object storage) runs on the chosen cloud and is still owed (docs/operations/backup-restore.md).
 """
@@ -22,6 +26,12 @@ from pathlib import Path
 
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
+
+
+def _pg(tool: str) -> str:
+    """The client tool, from GOJETA_PG_BIN when set (see the module docstring)."""
+    bin_dir = os.environ.get("GOJETA_PG_BIN")
+    return str(Path(bin_dir) / tool) if bin_dir else tool
 
 
 def _libpq(url: str) -> tuple[str, dict[str, str]]:
@@ -72,7 +82,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as tmp:
         dump = Path(tmp) / "gojeta.dump"
         t0 = time.monotonic()
-        subprocess.run(["pg_dump", "--format=custom", "--no-owner", "--file", str(dump), src],
+        subprocess.run([_pg("pg_dump"), "--format=custom", "--no-owner", "--file", str(dump), src],
                        check=True, env=env)  # fmt: skip
         t1 = time.monotonic()
         admin_engine = create_engine(admin, isolation_level="AUTOCOMMIT")
@@ -81,7 +91,7 @@ def main() -> int:
         scratch_url = src_url.set(database=scratch).render_as_string(hide_password=False)
         dst, _ = _libpq(scratch_url)
         try:
-            subprocess.run(["pg_restore", "--no-owner", "--exit-on-error", "--dbname", dst, str(dump)],
+            subprocess.run([_pg("pg_restore"), "--no-owner", "--exit-on-error", "--dbname", dst, str(dump)],
                            check=True, env=env)  # fmt: skip
             t2 = time.monotonic()
             before, after = _counts(admin), _counts(scratch_url)

@@ -31,7 +31,7 @@ The database rows and the objects must come from the same point in time or later
 
 ```bash
 set -a; . ./.env; set +a
-python scripts/restore_drill.py
+python scripts/restore_drill.py   # GOJETA_PG_BIN=/usr/lib/postgresql/16/bin if the default client is newer than the server
 ```
 
 It also runs in CI after the Slice A demo (`tests/end_to_end/test_slice_a.py::test_restore_drill_after_slice_a`), so a schema change that breaks dump and restore fails the build.
