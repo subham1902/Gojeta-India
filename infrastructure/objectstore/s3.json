@@ -1,0 +1,11 @@
+{
+  "identities": [
+    {
+      "name": "gojeta",
+      "credentials": [
+        {"accessKey": "gojeta-local", "secretKey": "gojeta-local-only-not-a-secret"}
+      ],
+      "actions": ["Read", "Write", "List", "Tagging"]
+    }
+  ]
+}

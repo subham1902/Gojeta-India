@@ -60,13 +60,15 @@ jobs:
       - name: Write a throwaway .env (CI only; random values, never uploaded)
         run: |
           umask 077
-          grep -v -E '^(GOJETA_JOB_|GOJETA_WORKER_JOB_|GOJETA_SECRET_KEK=|REDIS_[A-Z]+_PASSWORD=)' .env.example > .env
+          grep -v -E '^(GOJETA_JOB_|GOJETA_WORKER_JOB_|GOJETA_SECRET_KEK=|REDIS_[A-Z]+_PASSWORD=|KEYCLOAK_ADMIN_PASSWORD=|GOJETA_OIDC_CLIENT_SECRET=)' .env.example > .env
           python -m gojeta.cli gen-job-keys | grep -v '^#' >> .env
           rand() { python -c 'import secrets; print(secrets.token_urlsafe(24))'; }
           for n in ADMIN API SCHEDULER INGESTOR WORKER; do echo "REDIS_${n}_PASSWORD=$(rand)" >> .env; done
+          echo "KEYCLOAK_ADMIN_PASSWORD=$(rand)" >> .env
+          echo "GOJETA_OIDC_CLIENT_SECRET=$(rand)" >> .env
           echo "GOJETA_SECRET_KEK=$(python -c 'import base64,os; print(base64.urlsafe_b64encode(os.urandom(32)).decode())')" >> .env
-      - name: Observability profile config validates
-        run: docker compose --profile observability config -q
+      - name: Every Compose profile validates
+        run: docker compose --profile observability --profile storage --profile identity --profile web config -q
       - run: docker compose build worker
       - run: docker compose up -d --wait postgres redis
       - name: Database roles and migrations (api, scheduler and ingestor need them)
@@ -96,3 +98,31 @@ jobs:
         run: pnpm --filter web check:api
       - run: pnpm --filter web test
       - run: pnpm --filter web build
+
+  images:
+    # Builds the service and web images, scans them (fail on critical) and produces SBOMs.
+    # Scanner images are pinned by digest: tag-based installs of Trivy were hijacked in
+    # March 2026 (GHSA-69fq-xp46-6x23); v0.69.3 is a known-good release.
+    runs-on: ubuntu-latest
+    env:
+      TRIVY: aquasec/trivy:0.69.3@sha256:bcc376de8d77cfe086a917230e818dc9f8528e3c852f7b1aff648949b6258d1c
+      SYFT: anchore/syft:v1.58.0@sha256:1be4f32a53fdf0e20751603b88a26853044648089a017cc5cad7f5778a9fda03
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -f infrastructure/docker/Dockerfile -t gojeta:ci .
+      - run: docker build -f infrastructure/docker/web.Dockerfile -t gojeta-web:ci .
+      - name: Vulnerability scan (fail on critical)
+        run: |
+          for img in gojeta:ci gojeta-web:ci; do
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY" image \
+              --severity CRITICAL --exit-code 1 --ignore-unfixed --no-progress "$img"
+          done
+      - name: SBOM (SPDX JSON)
+        run: |
+          mkdir -p sbom
+          for img in gojeta gojeta-web; do
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$SYFT" "$img:ci" -o spdx-json > "sbom/$img.spdx.json"
+          done
+      - uses: actions/upload-artifact@v4
+        with: {name: sbom, path: sbom/, retention-days: 30}
+

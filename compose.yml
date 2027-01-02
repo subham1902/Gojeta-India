@@ -137,6 +137,47 @@ services:
     depends_on:
       redis: {condition: service_healthy}
 
+  web:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/web.Dockerfile
+      args: {GOJETA_API_URL: "http://api:8000"}
+    image: gojeta-web:dev
+    ports: ["127.0.0.1:${WEB_PORT:-3000}:3000"]
+    networks: [edge]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    profiles: [web]
+    depends_on: [api]
+
+  # Local S3-compatible evidence store (profile `storage`). SeaweedFS (Apache-2.0) replaces
+  # MinIO, whose community edition is in maintenance mode (G-ADR-028 §1). Object Lock in
+  # COMPLIANCE mode is verified on the production store, not here.
+  objectstore:
+    image: chrislusf/seaweedfs:latest@sha256:0a796e4ce986c7ebe3993de8b356ef5c702fe113f18ce999b82f872170e98bae
+    command: ["server", "-s3", "-s3.config=/etc/seaweedfs/s3.json", "-dir=/data"]
+    volumes:
+      - objectdata:/data
+      - ./infrastructure/objectstore/s3.json:/etc/seaweedfs/s3.json:ro
+    ports: ["127.0.0.1:${OBJECTSTORE_PORT:-8333}:8333"]
+    networks: [data, edge]
+    profiles: [storage]
+
+  # Reference identity provider (profile `identity`, development mode only).
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.4@sha256:d6fa62cdbf02f731d58ecc23d26dc90d3696a7bd839d6452189ad19b454bb165
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?set in .env}
+      GOJETA_OIDC_CLIENT_SECRET: ${GOJETA_OIDC_CLIENT_SECRET:?set in .env}
+      GOJETA_OIDC_REDIRECT_URI: ${GOJETA_OIDC_REDIRECT_URI:-http://localhost:3000/v1/auth/callback}
+    volumes: ["./infrastructure/keycloak/realm-gojeta.json:/opt/keycloak/data/import/realm-gojeta.json:ro"]
+    ports: ["127.0.0.1:${KEYCLOAK_PORT:-8080}:8080"]
+    networks: [edge]
+    profiles: [identity]
+
   prometheus:
     image: prom/prometheus:v3.5.0
     profiles: [observability]
@@ -188,5 +229,6 @@ secrets:
     environment: GOJETA_METRICS_TOKEN
 
 volumes:
+  objectdata:
   pgdata:
   redisdata:

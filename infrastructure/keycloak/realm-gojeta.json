@@ -1,0 +1,26 @@
+{
+  "realm": "gojeta",
+  "enabled": true,
+  "sslRequired": "external",
+  "registrationAllowed": false,
+  "loginWithEmailAllowed": true,
+  "bruteForceProtected": true,
+  "requiredActions": [
+    {"alias": "CONFIGURE_TOTP", "name": "Configure OTP", "providerId": "CONFIGURE_TOTP", "enabled": true, "defaultAction": true}
+  ],
+  "clients": [
+    {
+      "clientId": "gojeta-web",
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "${GOJETA_OIDC_CLIENT_SECRET}",
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "implicitFlowEnabled": false,
+      "serviceAccountsEnabled": false,
+      "redirectUris": ["${GOJETA_OIDC_REDIRECT_URI}"],
+      "webOrigins": ["+"],
+      "attributes": {"pkce.code.challenge.method": "S256", "post.logout.redirect.uris": "+"}
+    }
+  ]
+}
