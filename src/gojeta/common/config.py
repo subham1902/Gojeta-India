@@ -64,6 +64,21 @@ class Settings(BaseSettings):
     report_signing_key_id: str = Field(
         default="report-dev-1", validation_alias="GOJETA_REPORT_SIGNING_KEY_ID"
     )
+    # Identity (G-ADR-028 §3): any OIDC issuer; Keycloak is the reference deployment.
+    oidc_issuer: str | None = Field(default=None, validation_alias="GOJETA_OIDC_ISSUER")
+    oidc_client_id: str | None = Field(default=None, validation_alias="GOJETA_OIDC_CLIENT_ID")
+    oidc_client_secret: SecretStr | None = Field(
+        default=None, validation_alias="GOJETA_OIDC_CLIENT_SECRET"
+    )
+    oidc_redirect_uri: str | None = Field(default=None, validation_alias="GOJETA_OIDC_REDIRECT_URI")
+    # If set, an ID token whose `acr` equals this value also counts as multi-factor.
+    oidc_mfa_acr: str | None = Field(default=None, validation_alias="GOJETA_OIDC_MFA_ACR")
+    web_base_url: str = Field(
+        default="http://localhost:3000", validation_alias="GOJETA_WEB_BASE_URL"
+    )
+    session_cookie_secure: bool = Field(
+        default=True, validation_alias="GOJETA_SESSION_COOKIE_SECURE"
+    )
     metrics_token: SecretStr | None = Field(default=None, validation_alias="GOJETA_METRICS_TOKEN")
     metrics_port: int = Field(default=9100, ge=1, le=65535, validation_alias="GOJETA_METRICS_PORT")
     metrics_bind: str = Field(default="127.0.0.1", validation_alias="GOJETA_METRICS_BIND")

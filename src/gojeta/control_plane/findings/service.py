@@ -270,6 +270,15 @@ def update_finding(
     if row is None:
         raise _not_found()
     current = FindingStatus(row.status)
+    if "findings:write" not in ctx.scopes:
+        # An approver without findings:write may only accept a risk (G-ADR-017).
+        others = patch.model_dump(exclude={"status", "rationale"}, exclude_none=True)
+        if patch.status is not FindingStatus.accepted_risk or others:
+            raise ApiError(
+                ErrorCode.INSUFFICIENT_SCOPE,
+                "Only the move to accepted_risk is allowed without findings:write.",
+                {"required": ["findings:write"]},
+            )
     if current is FindingStatus.verified:
         raise ApiError(ErrorCode.INVALID_STATE_TRANSITION, "A verified finding is closed.")
     sets: list[str] = []

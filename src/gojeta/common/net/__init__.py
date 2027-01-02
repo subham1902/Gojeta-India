@@ -8,6 +8,7 @@ from gojeta.common.net.errors import (
     TargetNotAllowedError,
 )
 from gojeta.common.net.safe_http import HttpPolicy, SafeHttpClient, SafeResponse
+from gojeta.common.net.trusted_http import TrustedHttpClient, TrustedHttpError
 
 __all__ = [
     "HttpError",
@@ -18,4 +19,6 @@ __all__ = [
     "SafeResponse",
     "SizeLimitError",
     "TargetNotAllowedError",
+    "TrustedHttpClient",
+    "TrustedHttpError",
 ]

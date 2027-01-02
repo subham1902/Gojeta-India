@@ -10,11 +10,13 @@ from gojeta.api.routes.ai_systems import router as ai_systems_router
 from gojeta.api.routes.api_keys import router as api_keys_router
 from gojeta.api.routes.assessments import router as assessments_router
 from gojeta.api.routes.audit_events import router as audit_events_router
+from gojeta.api.routes.auth import router as auth_router
 from gojeta.api.routes.authorisations import router as authorisations_router
 from gojeta.api.routes.connector_types import router as connector_types_router
 from gojeta.api.routes.connectors import router as connectors_router
 from gojeta.api.routes.evidence import router as evidence_router
 from gojeta.api.routes.findings import router as findings_router
+from gojeta.api.routes.members import router as members_router
 from gojeta.api.routes.metrics import MetricsMiddleware, register_queue_depth_collector
 from gojeta.api.routes.metrics import router as metrics_router
 from gojeta.api.routes.organisations import router as organisations_router
@@ -68,6 +70,8 @@ def create_app() -> FastAPI:
     application.include_router(evidence_router)
     application.include_router(findings_router)
     application.include_router(reports_router)
+    application.include_router(auth_router)
+    application.include_router(members_router)
     application.include_router(metrics_router)
     register_queue_depth_collector()
     return application

@@ -4,7 +4,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query
 
-from gojeta.api.deps import Tx, require_scopes
+from gojeta.api.deps import Tx, require_any_scope, require_scopes
 from gojeta.api.envelope import Envelope, ListEnvelope, envelope
 from gojeta.api.idempotency import Idem, run_once
 from gojeta.common.pagination import PageParams
@@ -21,7 +21,9 @@ from gojeta.control_plane.findings.state import FindingStatus
 router = APIRouter(prefix="/v1/findings", tags=["findings"])
 
 Reader = Annotated[RequestContext, Depends(require_scopes("findings:read"))]
-Writer = Annotated[RequestContext, Depends(require_scopes("findings:write"))]
+Writer = Annotated[
+    RequestContext, Depends(require_any_scope("findings:write", "assessments:approve"))
+]
 _ID = r"^[a-z]{2,4}_[0-9A-HJKMNP-TV-Z]{26}$"
 
 

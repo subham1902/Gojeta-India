@@ -3,6 +3,7 @@ from typing import Any  # noqa: F401
 
 import pytest
 from helpers import MintOrg
+from identity_factory import iworld  # noqa: F401
 
 
 @dataclass(frozen=True)
