@@ -77,5 +77,8 @@ Dockerfiles (non-root, pinned), Trivy/Syft/cosign CI, OpenTelemetry with log scr
 ## M11: Agent path and trace ingestion
 `agent.http` connector, canary tool server (job-scoped tokens), trace upload (OTLP JSON, LangSmith), passive analysers, `agent-baseline` (six cases), combined LLM+RAG+agent assessment e2e, sample LangSmith export producing expected findings.
 
+## M11A: Adaptive attacks with a customer-chosen attacker model (G-ADR-029, owner request 2 Jan 2027)
+`attacker_model` connector (`openai_compatible` v1: local server such as Ollama or vLLM, or a hosted API with the customer's own key), PyRIT adapters that send only through `SafeHttpClient`, one opt-in `adaptive-*` profile (multi-turn), promptfoo red-team output imported as a project test set, fake OpenAI-compatible attacker in CI, report discloses the attacker model.
+
 ## Final report
 What was built (per exit criterion, with the test that proves it), what is provisional, and what remains (owner decisions, cloud deploy, restore drill on real infra, live probe, framework-reference verification, security review sign-off).

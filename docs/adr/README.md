@@ -36,6 +36,7 @@ Baseline: [`../architecture/baseline-v1.0.md`](../architecture/baseline-v1.0.md)
 | [G-ADR-025](G-ADR-025.md) | Native Anthropic connector, manual live checks, metrics, web hosting | Accepted |
 | [G-ADR-027](G-ADR-027.md) | Test library (hybrid, own schema; garak corpus imported) and reuse of open-source tools | Accepted provisionally (owner delegation) |
 | [G-ADR-028](G-ADR-028.md) | Provisional M7–M11 decisions: object storage, evidence transport, OIDC, hosting proposal, scheduler lookup | Proposed, adopted provisionally |
+| [G-ADR-029](G-ADR-029.md) | Optional adaptive attacks (PyRIT, promptfoo) with a customer-chosen attacker model, local or via API | Accepted provisionally (owner request) |
 
 New ADRs: copy the structure above (Status, Context, Decision, Alternatives, Impact/migration), take the next number, and add a row here.
 
