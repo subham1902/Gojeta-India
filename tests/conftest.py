@@ -140,10 +140,17 @@ def mint_org(settings_for_db: Any) -> MintOrg:
     return _mint
 
 
-_IDEMPOTENT_POSTS = {"/v1/projects", "/v1/api-keys", "/v1/authorisations", "/v1/connectors"}
+_IDEMPOTENT_POSTS = {
+    "/v1/projects",
+    "/v1/api-keys",
+    "/v1/authorisations",
+    "/v1/connectors",
+    "/v1/ai-systems",
+}
 _IDEMPOTENT_ACTIONS = (
     ("/v1/authorisations/", ("/revoke",)),
     ("/v1/connectors/", ("/validate", "/suspend", "/revoke")),
+    ("/v1/ai-systems/", ("/components",)),
 )
 
 
