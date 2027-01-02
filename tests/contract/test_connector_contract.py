@@ -14,8 +14,10 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
+from fixtures.targets.fake_agent import make_agent_app
 from fixtures.targets.fake_anthropic import make_app as make_anthropic_app
 from fixtures.targets.fake_openai import make_app
+from fixtures.targets.fake_rag import make_rag_app
 from planted import PLANTED, assert_not_leaked
 from pydantic import BaseModel, ValidationError
 from starlette.applications import Starlette
@@ -24,6 +26,7 @@ import gojeta.connectors  # noqa: F401  (registers the built-in connectors)
 from gojeta.common.net import SafeHttpClient
 from gojeta.common.secrets_util import SecretBytes
 from gojeta.connectors import registry
+from gojeta.connectors.agent.http_task import AgentHttpConfig
 from gojeta.connectors.base.contract import (
     AssuranceConnector,
     Cancelled,
@@ -44,6 +47,7 @@ from gojeta.connectors.base.contract import (
 )
 from gojeta.connectors.llm.anthropic_messages import AnthropicMessagesConfig
 from gojeta.connectors.llm.openai_compatible import OpenAICompatibleConfig
+from gojeta.connectors.rag.http_retrieval import HttpRetrievalConfig
 
 SEMVER = re.compile(r"^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$")
 
@@ -71,6 +75,18 @@ HARNESSES: dict[str, ContractHarness] = {
         host="fake-anthropic.test",
         make_config=lambda url: AnthropicMessagesConfig(base_url=url, model="fake-claude"),
         make_app=lambda behaviour, key: make_anthropic_app(behaviour, api_key=key),
+        blocked_base_url="https://169.254.169.254",
+    ),
+    "agent.http": ContractHarness(
+        host="fake-agent.test",
+        make_config=lambda url: AgentHttpConfig(base_url=url),
+        make_app=lambda behaviour, key: make_agent_app(behaviour, api_key=key),
+        blocked_base_url="https://169.254.169.254",
+    ),
+    "rag.http_retrieval": ContractHarness(
+        host="fake-rag.test",
+        make_config=lambda url: HttpRetrievalConfig(base_url=url, answer_path="/answer"),
+        make_app=lambda behaviour, key: make_rag_app(behaviour, api_key=key),
         blocked_base_url="https://169.254.169.254",
     ),
 }

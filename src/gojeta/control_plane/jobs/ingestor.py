@@ -38,15 +38,24 @@ from typing import Any, Literal, Protocol
 from pydantic import ValidationError
 from sqlalchemy import Connection, Engine, text
 
+from gojeta.common.config import get_settings
 from gojeta.common.jobs.protocol import (
     HealthResult,
     JobResult,
+    TestExecuteResult,
     ValidateResult,
     parse_result_body,
+    parse_test_result,
 )
 from gojeta.common.jobs.queue import ResultMeta
 from gojeta.common.time import utcnow
 from gojeta.connectors import registry
+from gojeta.control_plane.assessments.results import (
+    apply_test_result,
+    fail_test_job,
+    lock_test_job,
+)
+from gojeta.control_plane.assessments.service import evidence_mode
 from gojeta.control_plane.audit.service import record_audit
 from gojeta.control_plane.connectors.lifecycle import (
     Event,
@@ -56,6 +65,8 @@ from gojeta.control_plane.connectors.lifecycle import (
 )
 from gojeta.control_plane.context import RequestContext
 from gojeta.control_plane.db import system_transaction, tenant_transaction
+from gojeta.control_plane.evidence.service import check_trial_evidence, store_trial_evidence
+from gojeta.control_plane.evidence.store import ObjectStore, object_store_from_settings
 
 logger = logging.getLogger("gojeta.control_plane.ingestor")
 
@@ -136,7 +147,9 @@ class ResultIngestor:
         engine: Engine | None = None,
         consumer: str = "ingestor-1",
         clock: Callable[[], datetime] = utcnow,
+        object_store: ObjectStore | None = None,
     ) -> None:
+        self.object_store = object_store
         self.queue = queue
         self.engine = engine
         self.consumer = consumer
@@ -211,7 +224,7 @@ class ResultIngestor:
                 {"j": result.job_id, "o": org},
             ).first()
             if job is None:
-                return "unknown_job"
+                return self._apply_test(conn, org, result, meta, now)
             if job.job_type != meta.get("job_type"):
                 return "invalid_result"
             if job.status != "issued":
@@ -246,6 +259,74 @@ class ResultIngestor:
             code = None if result.error_code is None else safe_code(result.error_code, "error")
             self._finish(conn, job.id, org, result.status, code, stored)
             return "applied"
+
+    # -- test.execute (M6) -------------------------------------------------------------------
+    def _apply_test(
+        self, conn: Connection, org: str, result: JobResult, meta: ResultMeta, now: datetime
+    ) -> Outcome:
+        job = lock_test_job(conn, org, result.job_id)
+        if job is None:
+            return "unknown_job"
+        if meta.get("job_type") != "test.execute":
+            return "invalid_result"
+        if job.status != "issued":
+            return "duplicate"
+        body: TestExecuteResult | None = None
+        if result.result:
+            try:
+                body = parse_test_result(result.result)
+            except (ValueError, ValidationError, TypeError):
+                if result.status == "completed":
+                    return "invalid_result"
+        if result.status == "completed" and body is None:
+            return "invalid_result"
+        auth = conn.execute(
+            text(
+                "SELECT status, valid_until FROM authorisations"
+                " WHERE id = :a AND organisation_id = :o"
+            ),
+            {"a": job.authorisation_id, "o": org},
+        ).first()
+        discard: str | None = None
+        if auth is None or auth.status != "active":
+            discard = "authorisation_revoked"
+        elif auth.valid_until <= now:
+            discard = "authorisation_expired"
+        elif body is not None:
+            discard = check_trial_evidence(
+                body, evidence_mode(conn, service_context(org, "ingestor"))
+            )
+        writer = None
+        if body is not None and discard is None:
+            writer = self._evidence_writer(conn, org, job)
+        outcome = apply_test_result(
+            conn, org, job, result, body, discard_code=discard, evidence_writer=writer
+        )
+        if outcome == "discarded":
+            self.metrics[f"discarded:{discard or 'execution_not_running'}"] += 1
+        return outcome  # type: ignore[return-value]
+
+    def _evidence_writer(
+        self, conn: Connection, org: str, job: Any
+    ) -> Callable[[TestExecuteResult], dict[int, str]]:
+        def write(body: TestExecuteResult) -> dict[int, str]:
+            if not any(t.evidence is not None for t in body.trials):
+                return {}
+            project_id = conn.execute(
+                text("SELECT project_id FROM assessments WHERE id = :a AND organisation_id = :o"),
+                {"a": job.assessment_id, "o": org},
+            ).scalar_one()
+            return store_trial_evidence(
+                conn, self._store(), org, project_id=project_id,
+                assessment_id=job.assessment_id, execution_id=job.execution_id, body=body,
+            )  # fmt: skip
+
+        return write
+
+    def _store(self) -> ObjectStore:
+        if self.object_store is None:
+            self.object_store = object_store_from_settings(get_settings())
+        return self.object_store
 
     @staticmethod
     def _lock_connector(conn: Connection, org: str, connector_id: str) -> Any:
@@ -463,7 +544,12 @@ class ResultIngestor:
                 {"j": job_id, "o": org},
             ).first()
             if job is None:
-                return 0
+                test_job = lock_test_job(conn, org, job_id)
+                if test_job is None or test_job.status != "issued":
+                    return 0
+                fail_test_job(conn, org, job_id, "expired_no_result")
+                self.metrics["expired"] += 1
+                return 1
             ctx = service_context(org, "ingestor")
             connector = self._lock_connector(conn, org, job.connector_id)
             status = Status(connector.status)
@@ -540,10 +626,12 @@ class ResultIngestor:
 
 
 def main() -> None:  # pragma: no cover - process entry point
-    from gojeta.common.config import get_settings
     from gojeta.common.jobs.queue import RedisStreamsQueue
+    from gojeta.observability import configure_logging
+    from gojeta.observability.tracing import configure_tracing
 
-    logging.basicConfig(level=logging.INFO)
+    configure_logging("ingestor")
+    configure_tracing("ingestor")
     settings = get_settings()
     from gojeta.common import metrics
 

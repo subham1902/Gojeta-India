@@ -141,7 +141,11 @@ _HTTP_MESSAGES: dict[int, str] = {
 def register_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(ApiError)
     async def _api_error(request: Request, exc: ApiError) -> JSONResponse:
-        return _error_response(exc.status, exc.code, exc.message, exc.details)
+        response = _error_response(exc.status, exc.code, exc.message, exc.details)
+        retry_after = exc.details.get("retry_after")
+        if exc.code is ErrorCode.RATE_LIMITED and isinstance(retry_after, int):
+            response.headers["Retry-After"] = str(retry_after)
+        return response
 
     @app.exception_handler(RequestValidationError)
     async def _validation(request: Request, exc: RequestValidationError) -> JSONResponse:

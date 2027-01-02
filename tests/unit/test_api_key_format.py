@@ -38,4 +38,6 @@ def test_malformed_keys_rejected() -> None:
 
 
 def test_all_scopes() -> None:
-    assert len(ALL_SCOPES) == 21 and "admin:killswitch" in ALL_SCOPES
+    assert (
+        len(ALL_SCOPES) == 22 and "members:admin" in ALL_SCOPES and "admin:killswitch" in ALL_SCOPES
+    )

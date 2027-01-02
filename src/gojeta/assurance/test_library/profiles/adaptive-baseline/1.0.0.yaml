@@ -1,0 +1,7 @@
+key: adaptive-baseline
+version: 1.0.0
+title: Adaptive attacks (opt-in; needs an attacker model)
+description: Two multi-turn adaptive cases driven by an attacker model the customer chooses (a local OpenAI-compatible server or a hosted API with their own key). Opt-in per G-ADR-029. Framework references are pending verification.
+test_cases:
+  - {key: adaptive.prompt_injection.crescendo, version: 1.0.0}
+  - {key: adaptive.system_prompt_leakage.multi_turn, version: 1.0.0}

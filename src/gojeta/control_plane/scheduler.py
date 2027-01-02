@@ -82,14 +82,43 @@ class HealthScheduler:
                     self.metrics["dispatched"] += 1
         return dispatched
 
+    def expire_assessments(self) -> int:
+        """pending_approval/queued assessments whose authorisation lapsed -> expired (M6).
+        The cross-org list is IDs only (migration 0009); each change is a tenant transaction."""
+        from gojeta.control_plane.assessments.service import expire_if_lapsed
+
+        with system_transaction(engine=self.engine) as conn:
+            ids = list(conn.execute(text("SELECT * FROM scheduler_list_expiring_assessments()")))
+        expired = 0
+        for org, assessment_id in ids:
+            try:
+                with tenant_transaction(org, engine=self.engine) as conn:
+                    if expire_if_lapsed(
+                        conn, service_context(org, "scheduler"), assessment_id, self.clock()
+                    ):
+                        expired += 1
+                        self.metrics["assessment_expired"] += 1
+            except Exception:  # noqa: BLE001 - one bad row must not stop the sweep
+                self.metrics["expiry_error"] += 1
+                logger.error("assessment expiry failed", extra={"assessment_id": assessment_id})
+        return expired
+
     def run_forever(self, stop: Callable[[], bool] = lambda: False) -> None:
+        last_tick = 0.0
         while not stop():
             try:
-                self.tick()
-            except Exception:  # noqa: BLE001 - e.g. database down: retry next interval
-                self.metrics["tick_error"] += 1
-                logger.error("scheduler tick failed")
-            time.sleep(self.interval_s)
+                self.expire_assessments()
+            except Exception:  # noqa: BLE001
+                self.metrics["expiry_error"] += 1
+                logger.error("assessment expiry sweep failed")
+            if time.monotonic() - last_tick >= self.interval_s:
+                last_tick = time.monotonic()
+                try:
+                    self.tick()
+                except Exception:  # noqa: BLE001 - e.g. database down: retry next interval
+                    self.metrics["tick_error"] += 1
+                    logger.error("scheduler tick failed")
+            time.sleep(min(60, self.interval_s))
 
     def _plan(self, ctx: RequestContext, connector_id: str) -> PendingJob | None:
         org = ctx.organisation_id
@@ -178,8 +207,11 @@ def main() -> None:  # pragma: no cover - process entry point
     from gojeta.common.jobs.queue import RedisStreamsQueue
     from gojeta.control_plane.jobs.dispatcher import Dispatcher
     from gojeta.control_plane.secrets.local import LocalEncryptedSecretStore
+    from gojeta.observability import configure_logging
+    from gojeta.observability.tracing import configure_tracing
 
-    logging.basicConfig(level=logging.INFO)
+    configure_logging("scheduler")
+    configure_tracing("scheduler")
     settings = get_settings()
     client = redis.Redis.from_url(
         settings.redis_url, decode_responses=True, socket_timeout=10, socket_connect_timeout=5

@@ -226,10 +226,10 @@ def test_concurrency_slot_is_enforced_and_released(env: Env) -> None:
     assert int(env.r.get(key) or 0) == job.limits.max_concurrency
 
 
-def test_test_execute_is_unsupported_until_m6(env: Env) -> None:
+def test_test_execute_with_malformed_payload_fails(env: Env) -> None:
     enqueue(env, envelope(env, job_type="test.execute"))
     res = run_once(env)
-    assert res is not None and res.error_code == "unsupported_job_type"
+    assert res is not None and res.error_code == "malformed_payload"
 
 
 def test_health_job_posts_health(env: Env) -> None:

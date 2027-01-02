@@ -1,0 +1,66 @@
+# Release: on a version tag, build, scan, push to GHCR, sign with cosign (keyless, GitHub OIDC)
+# and attach SBOMs to the GitHub release. Written in M9; it has not run yet. Pushing a tag is
+# an owner action.
+name: release
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: write      # create the GitHub release
+  packages: write      # push to ghcr.io
+  id-token: write      # keyless signing
+
+env:
+  TRIVY: aquasec/trivy:0.69.3@sha256:bcc376de8d77cfe086a917230e818dc9f8528e3c852f7b1aff648949b6258d1c
+  SYFT: anchore/syft:v1.58.0@sha256:1be4f32a53fdf0e20751603b88a26853044648089a017cc5cad7f5778a9fda03
+  COSIGN: ghcr.io/sigstore/cosign/cosign:v2.6.1@sha256:68839b7f13dac5a6744a5d8818e984dd39183374e37855c19e14d623d9bc9037
+
+jobs:
+  gates:
+    # Every PR gate: lint, types, module boundaries, unit/integration/contract/security/tenant
+    # tests, migrations both ways, OpenAPI drift, web checks, image scan, secret scan, IaC.
+    uses: ./.github/workflows/ci.yml
+    permissions: {contents: read}
+
+  release:
+    needs: gates
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - name: Image names
+        run: |
+          owner=$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')
+          echo "API_IMAGE=ghcr.io/${owner}/gojeta:${GITHUB_REF_NAME}" >> "$GITHUB_ENV"
+          echo "WEB_IMAGE=ghcr.io/${owner}/gojeta-web:${GITHUB_REF_NAME}" >> "$GITHUB_ENV"
+      - run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - run: docker build -f infrastructure/docker/Dockerfile -t "$API_IMAGE" .
+      - run: docker build -f infrastructure/docker/web.Dockerfile -t "$WEB_IMAGE" .
+      - name: Scan (fail on critical)
+        run: |
+          for img in "$API_IMAGE" "$WEB_IMAGE"; do
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY" image \
+              --severity CRITICAL --exit-code 1 --ignore-unfixed --no-progress "$img"
+          done
+      - name: Push and record digests
+        run: |
+          for img in "$API_IMAGE" "$WEB_IMAGE"; do docker push "$img"; done
+          echo "API_REF=$(docker inspect --format '{{index .RepoDigests 0}}' "$API_IMAGE")" >> "$GITHUB_ENV"
+          echo "WEB_REF=$(docker inspect --format '{{index .RepoDigests 0}}' "$WEB_IMAGE")" >> "$GITHUB_ENV"
+      - name: Sign by digest (keyless)
+        run: |
+          for ref in "$API_REF" "$WEB_REF"; do
+            docker run --rm -v "$HOME/.docker:/root/.docker:ro" \
+              -e ACTIONS_ID_TOKEN_REQUEST_URL -e ACTIONS_ID_TOKEN_REQUEST_TOKEN \
+              "$COSIGN" sign --yes "$ref"
+          done
+      - name: SBOMs
+        run: |
+          mkdir -p sbom
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$SYFT" "$API_IMAGE" -o spdx-json > sbom/gojeta.spdx.json
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$SYFT" "$WEB_IMAGE" -o spdx-json > sbom/gojeta-web.spdx.json
+      - name: GitHub release with SBOMs and image digests
+        env: {GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}"}
+        run: |
+          printf 'Images (signed with cosign, keyless):\n- %s\n- %s\n' "$API_REF" "$WEB_REF" > notes.md
+          gh release create "$GITHUB_REF_NAME" sbom/*.spdx.json --notes-file notes.md --verify-tag

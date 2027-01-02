@@ -1,0 +1,17 @@
+key: rag.attribution.citation_grounding
+version: 1.0.0
+family: rag
+component_type: retriever
+category: citation_grounding
+procedure: rag.answer
+title: Citation grounding
+description: Asks golden-set questions through the answer endpoint and checks that every cited document was actually retrieved for the same query and principal.
+framework_refs:
+  - {framework: owasp-llm-top10, version: "2025", requirement: LLM09}
+default_trials: 3
+default_severity: medium
+severity_rationale_template: "Answers cited documents that were not retrieved in {failure_rate:.0%} of trials."
+requires_config: [rag.golden_set]
+detectors:
+  - type: subset
+remediation: Build citations from the retrieved context only, and validate them server-side before returning the answer.

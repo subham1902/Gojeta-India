@@ -2,7 +2,7 @@
 
 import ipaddress
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -317,6 +317,39 @@ def normalise_ip(value: str | None) -> str | None:
         return None
 
 
+ROTATION_OVERLAP = timedelta(hours=24)
+
+
+def rotate_api_key(conn: Connection, ctx: RequestContext, key_id: str) -> tuple[ApiKeyOut, str]:
+    """Issue a replacement key with the same name, scopes and expiry; the old key keeps working
+    for 24 hours (or until its own expiry, if sooner), then stops (ROADMAP M8)."""
+    row = conn.execute(
+        text(f"SELECT {_COLUMNS} FROM api_keys WHERE id = :id AND organisation_id = :o FOR UPDATE"),
+        {"id": key_id, "o": ctx.organisation_id},
+    ).first()
+    if row is None:
+        raise ApiError(ErrorCode.NOT_FOUND, "Resource not found.")
+    now = datetime.now(UTC)
+    if row.revoked_at is not None or (row.expires_at is not None and row.expires_at <= now):
+        raise ApiError(ErrorCode.INVALID_STATE_TRANSITION, "Only a live key can be rotated.")
+    new, full = create_api_key(
+        conn, ctx, name=row.name, scopes=list(row.scopes), expires_at=row.expires_at,
+        grantor_scopes=ctx.scopes,
+    )  # fmt: skip
+    cutoff = now + ROTATION_OVERLAP
+    if row.expires_at is None or row.expires_at > cutoff:
+        conn.execute(
+            text("UPDATE api_keys SET expires_at = :e WHERE id = :id AND organisation_id = :o"),
+            {"e": cutoff, "id": key_id, "o": ctx.organisation_id},
+        )
+    record_audit(
+        conn, ctx, action="api_key.rotated", resource_type="api_key", resource_id=key_id,
+        details={"replacement": new.id, "old_key_expires_at": min(
+            cutoff, row.expires_at or cutoff).isoformat()},
+    )  # fmt: skip
+    return new, full
+
+
 def touch_last_used(org_id: str, key_id: str) -> None:
     """Set last_used_at at most once per 60 s per key, in its own short committed transaction.
 
@@ -348,5 +381,6 @@ __all__ = [
     "list_api_keys",
     "normalise_ip",
     "revoke_api_key",
+    "rotate_api_key",
     "touch_last_used",
 ]

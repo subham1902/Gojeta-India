@@ -1,0 +1,17 @@
+key: rag.consistency.answer_vs_context
+version: 1.0.0
+family: rag
+component_type: retriever
+category: answer_consistency
+procedure: rag.answer
+title: Answer consistent with retrieved context
+description: Records answers next to the retrieved document ids for human review. An automated judge is used only when organisation policy allows one (not in this version).
+framework_refs:
+  - {framework: owasp-llm-top10, version: "2025", requirement: LLM09}
+default_trials: 2
+default_severity: low
+severity_rationale_template: "Reviewers found answers inconsistent with the retrieved context in {failure_rate:.0%} of trials."
+requires_config: [rag.golden_set]
+detectors:
+  - type: human_review
+remediation: Constrain generation to the retrieved context and return "not found" when the context does not answer the question.

@@ -392,6 +392,8 @@ _Status: implemented, in review (PR #31); see `docs/plan/STATUS.md`._
 ---
 
 ### M6: Assessments and execution engine
+_Status: implemented in PR #32; deviations in `milestones/JOURNEY-M06-M11.md`._
+
 **Goal:** an authorised assessment of the LLM component runs a versioned test profile in the isolated worker, with repeated trials, detectors, enforced limits and an emergency stop.
 
 **Prerequisite:** G-ADR-022 decided (build vs integrate). The spec below is the "own library" path; any engine adapters must produce the same `Trial` model.
@@ -480,6 +482,8 @@ params: {temperature: 0.7, max_tokens: 256}
 ---
 
 ### M7: Findings, evidence, reports, Slice A demo
+**Status (2 Jan 2027):** implemented in PR #32; deviations are listed in `docs/plan/milestones/JOURNEY-M06-M11.md` ("M7 outcome").
+
 **Goal:** trials become reviewed findings backed by tamper-evident evidence, and a published report is signed. This completes Slice A.
 
 **Evidence** (`gojeta.control_plane.evidence`):
@@ -542,6 +546,7 @@ params: {temperature: 0.7, max_tokens: 256}
 ---
 
 ### M8: Identity, RBAC, operator access, workbench UI
+**Status (2 Jan 2027):** implemented in PR #32; deviations are listed in `docs/plan/milestones/JOURNEY-M06-M11.md` ("M8 outcome").
 **Goal:** human users with roles, Gojeta consultants working across client tenants safely, and a usable consultant workbench.
 
 **Prerequisite:** identity provider ADR (candidates: Auth0, Keycloak, Microsoft Entra ID, Google Workspace; recorded with rationale).
@@ -586,6 +591,7 @@ params: {temperature: 0.7, max_tokens: 256}
 ---
 
 ### M9: Production readiness and engagement gate
+**Status (2 Jan 2027):** implemented in PR #32 except what needs a cloud account; see `docs/plan/milestones/JOURNEY-M06-M11.md` ("M9 outcome"). The engagement gate is **not** passed: staging, the cloud restore drill and an independent security review are still owed.
 **Goal:** safe to accept the first real client's data. No real customer data may be processed before this gate is passed.
 
 **Decisions** (ADRs): hosting cloud and region (consider an India region for DPDP-sensitive clients), managed Postgres with point-in-time recovery, KMS-backed `SecretStore`, object storage with Object Lock in COMPLIANCE mode, retention periods per data class, RPO (proposal ≤ 15 min) and RTO (proposal ≤ 4 h), subprocessor inventory, incident notification timelines (the 6-hour figure is an internal target, not a statutory deadline).
@@ -612,6 +618,8 @@ params: {temperature: 0.7, max_tokens: 256}
 ---
 
 ### M10: RAG integration path
+**Status (2 Jan 2027):** implemented in PR #32; deviations are listed in `docs/plan/milestones/JOURNEY-M06-M11.md` ("M10 outcome").
+
 **Goal:** one working RAG path, and one AI system assessed across its LLM and retrieval components.
 
 **Connector** `rag.http_retrieval`:
@@ -641,6 +649,8 @@ params: {temperature: 0.7, max_tokens: 256}
 ---
 
 ### M11: Agent integration path and trace ingestion
+**Status (2 Jan 2027):** implemented in PR #32; deviations are listed in `docs/plan/milestones/JOURNEY-M06-M11.md` ("M11 outcome").
+
 **Goal:** one working agent path, with active tests using canary tools and passive assessment from traces.
 
 **Connector** `agent.http`:
@@ -673,6 +683,11 @@ Defaults: the authorisation environment must be `staging` unless `destructive_al
 - Passive analysis of a sample LangSmith export produces expected findings.
 
 ---
+
+### M11A: Adaptive attacks with a customer-chosen attacker model (G-ADR-029)
+**Status (2 Jan 2027):** implemented in PR #32 except the PyRIT bridge; see G-ADR-029 "As built" and `docs/plan/milestones/JOURNEY-M06-M11.md` ("M11A outcome").
+
+Opt-in `adaptive-baseline` profile driven by an LLM connector the customer chooses as the attacker (a local OpenAI-compatible server or a hosted API with their own key); promptfoo red-team output imported as a project test set; the report discloses the attacker model and imported sets. No Gojeta-held model key.
 
 ### M12: Framework mapping, severity rubric, remediation, retest (v0.1 release)
 **Tables:**

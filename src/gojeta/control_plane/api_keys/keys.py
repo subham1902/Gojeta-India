@@ -32,6 +32,7 @@ ALL_SCOPES: frozenset[str] = frozenset(
         "reports:write",
         "audit:read",
         "api_keys:admin",
+        "members:admin",
         "runners:admin",
         "webhooks:admin",
         "admin:killswitch",

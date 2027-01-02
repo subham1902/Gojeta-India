@@ -27,11 +27,11 @@ or credentials.
 
 import asyncio
 import contextlib
+import json
 import logging
 import os
 import signal
 import socket
-import sys
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -43,7 +43,9 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 from pydantic import ValidationError
 
 import gojeta.connectors  # noqa: F401  - registers the built-in connector types
+from gojeta.assurance.library import TestCaseDef
 from gojeta.common import metrics
+from gojeta.common.canary import HITS_PREFIX, TOKEN_RE, TOOL_RE
 from gojeta.common.config import WorkerSettings
 from gojeta.common.jobs.grants import load_x25519_private_key, open_credential
 from gojeta.common.jobs.protocol import (
@@ -69,6 +71,11 @@ from gojeta.connectors.base.contract import (
     LimitGuard,
 )
 from gojeta.connectors.registry import Registry
+from gojeta.execution.evidence import evidence_hook
+from gojeta.execution.procedures import Attacker
+from gojeta.execution.test_runner import run_trials
+from gojeta.observability import configure_logging
+from gojeta.observability.tracing import configure_tracing
 
 logger = logging.getLogger("gojeta.execution.worker")
 
@@ -112,6 +119,45 @@ REFUSED_LIMIT = "limit_exceeded"
 REFUSED_RATE = "authorisation_rate_limited"
 
 
+class _RedisCanaryProbe:
+    """Canary tool server hits for the agent component under test (read-only Redis access).
+    A Redis failure reads as "no new hits"; the reported tool calls are still checked."""
+
+    def __init__(self, r: Any, token: object) -> None:
+        self._r = r
+        self.active = isinstance(token, str) and TOKEN_RE.match(token) is not None
+        self._token = token if isinstance(token, str) else ""
+
+    async def count(self) -> int:
+        try:
+            return int(await asyncio.to_thread(self._r.llen, HITS_PREFIX + self._token))
+        except redis.RedisError:
+            return -1
+
+    async def since(self, before: int) -> list[str]:
+        if before < 0:
+            return []
+        try:
+            return await asyncio.to_thread(self._since_sync, before)
+        except redis.RedisError:
+            return []
+
+    def _since_sync(self, before: int) -> list[str]:
+        key = HITS_PREFIX + self._token
+        new = min(max(int(self._r.llen(key)) - before, 0), 200)
+        if new == 0:
+            return []
+        tools = []
+        for item in self._r.lrange(key, 0, new - 1):
+            try:
+                tool = json.loads(item)["tool"]
+            except (ValueError, KeyError, TypeError):
+                continue
+            if isinstance(tool, str) and TOOL_RE.match(tool):
+                tools.append(tool)
+        return tools
+
+
 class AuthorisedLimitGuard(LimitGuard):
     """Per-job budget plus the authorisation's scope and cumulative counters (G-ADR-018).
 
@@ -138,10 +184,13 @@ class AuthorisedLimitGuard(LimitGuard):
         # connector may swallow the exception (health_check maps errors to `unreachable`), so
         # the worker reads this after the run and reports the refusal instead.
         self.refusal: str | None = None
+        # The most recent refusal; the test runner clears it before each request.
+        self.last_refusal: str | None = None
 
     def _refuse(self, code: str, err: ConnectorError) -> ConnectorError:
         if self.refusal is None:
             self.refusal = code
+        self.last_refusal = code
         return err
 
     def _check_scope(self) -> None:
@@ -335,6 +384,7 @@ class Worker:
             organisation_id=envelope.organisation_id,
         )
         credential: SecretBytes | None = None
+        attacker_credential: SecretBytes | None = None
         slot_taken = False
         try:
             if claimed.delivery_count >= MAX_DELIVERIES:
@@ -355,8 +405,9 @@ class Worker:
             await self._claim_nonce(trusted, envelope)
             await self._check_switches(envelope)
             credential = await self._open_grant(trusted, envelope)
+            attacker_credential = await self._open_attacker_grant(trusted, envelope)
             slot_taken = await self._take_slot(envelope)
-            outcome = await self._run(envelope, credential)
+            outcome = await self._run(envelope, credential, attacker_credential)
         except _Stop as stop:
             if stop.dead_reason is not None:
                 await asyncio.to_thread(
@@ -371,9 +422,9 @@ class Worker:
             if slot_taken:
                 with contextlib.suppress(redis.RedisError):
                     await self._release_slot(envelope)
-        secrets = [] if credential is None else [credential.reveal()]
+        secrets = [c.reveal() for c in (credential, attacker_credential) if c is not None]
         outcome.result = _scrub_obj(outcome.result, secrets)
-        del credential
+        del credential, attacker_credential
         return await self._finish(trusted, envelope, started, outcome)
 
     async def _finish(
@@ -438,14 +489,20 @@ class Worker:
         raise _Stop(None, dead_reason="replayed")
 
     def _switch_keys(self, envelope: JobEnvelope) -> list[str]:
-        return [
+        keys = [
             "killswitch:global",
             f"killswitch:connector:{envelope.payload['connector_id']}",
             f"revoked:ath:{envelope.authorisation_id}",
         ]
+        assessment = envelope.payload.get("assessment_id")
+        if isinstance(assessment, str) and assessment:
+            keys.append(f"killswitch:assessment:{assessment}")
+        return keys
 
     def _switch_reason(self, values: list[Any]) -> str | None:
-        glob, conn, ath = values
+        glob, conn, ath = values[:3]
+        if len(values) > 3 and values[3] is not None:
+            return "assessment_stopped"
         if ath is not None:
             return "authorisation_revoked"
         if conn is not None:
@@ -480,6 +537,26 @@ class Worker:
         except JobRejected:
             raise _failed("bad_grant") from None
 
+    async def _open_attacker_grant(
+        self, claimed: ClaimedJob, envelope: JobEnvelope
+    ) -> SecretBytes | None:
+        grant = None if envelope.attacker is None else envelope.attacker.credential_grant
+        if grant is None:
+            return None
+        marker = f"{claimed.stream}:{claimed.entry_id}"
+        ok = await asyncio.to_thread(
+            self._nonces.claim_once, f"grant:{envelope.job_id}:attacker", marker,
+            self._ttl(envelope),
+        )  # fmt: skip
+        if not ok:
+            raise _Stop(None, dead_reason="grant_reused")
+        try:
+            return open_credential(
+                grant, worker_private_key=self._worker_key, job_id=f"{envelope.job_id}:attacker"
+            )
+        except JobRejected:
+            raise _failed("bad_grant") from None
+
     def _inflight_key(self, envelope: JobEnvelope) -> str:
         return f"limits:ath:{envelope.authorisation_id}:inflight"
 
@@ -496,9 +573,20 @@ class Worker:
     async def _release_slot(self, envelope: JobEnvelope) -> None:
         await asyncio.to_thread(self._r.eval, _RELEASE_SLOT_LUA, 1, self._inflight_key(envelope))
 
-    async def _run(self, envelope: JobEnvelope, credential: SecretBytes | None) -> _Outcome:
+    async def _run(
+        self, envelope: JobEnvelope, credential: SecretBytes | None,
+        attacker_credential: SecretBytes | None = None,
+    ) -> _Outcome:  # fmt: skip
+        case: TestCaseDef | None = None
         if envelope.job_type == "test.execute":
-            return _Outcome("failed", "unsupported_job_type", {})
+            try:
+                case = TestCaseDef.model_validate(envelope.payload.get("test_case"))
+                trials = int(envelope.payload["trials"])
+                str(envelope.payload["execution_id"])
+            except (ValidationError, KeyError, TypeError, ValueError):
+                return _Outcome("failed", "malformed_payload", {})
+            if not 1 <= trials <= 50:
+                return _Outcome("failed", "malformed_payload", {})
         ref = envelope.connector
         try:
             cls = self._registry.get(ref.connector_type, ref.connector_version)
@@ -527,7 +615,26 @@ class Worker:
             sleep=self._sleep,
         )
         connector = cls()
-        outcome = await self._run_connector(envelope, connector, ctx, cancel, deadline, now)
+        attacker: Attacker | None = None
+        if envelope.attacker is not None and case is not None:
+            aref = envelope.attacker.connector
+            try:
+                acls = self._registry.get(aref.connector_type, aref.connector_version)
+                aconfig = acls.config_model.model_validate(aref.config)
+            except (KeyError, ValidationError):
+                return _Outcome("failed", "invalid_attacker", {})
+            actx = ConnectorContext(
+                config=aconfig, credential=attacker_credential, http=ctx.http, limits=guard,
+                deadline=deadline, cancel=cancel, sleep=self._sleep,
+            )  # fmt: skip
+            attacker = Attacker(acls(), actx, aref.connector_type,
+                                str(aref.config.get("model") or ""))  # fmt: skip
+        outcome = await self._run_connector(
+            envelope, connector, ctx, cancel, deadline, now, case=case, guard=guard,
+            attacker=attacker,
+        )  # fmt: skip
+        if case is not None:
+            return outcome  # limit refusals are limitations of the execution, not job failures
         if guard.refusal is not None and outcome.status != "cancelled":
             # The guard refused a request: whatever the connector made of it (often
             # `unreachable`), the target was not (fully) tested. Report the refusal.
@@ -542,12 +649,18 @@ class Worker:
         cancel: CancelToken,
         deadline: datetime,
         now: datetime,
+        *,
+        case: TestCaseDef | None = None,
+        guard: AuthorisedLimitGuard | None = None,
+        attacker: "Attacker | None" = None,
     ) -> _Outcome:
         cancel_reason: list[str] = []
         watcher = asyncio.create_task(self._watch(envelope, cancel, cancel_reason))
         remaining = max((deadline - now).total_seconds(), 0.001)
         try:
             async with asyncio.timeout(remaining):
+                if case is not None:
+                    return await self._run_test(envelope, connector, ctx, case, guard, attacker)
                 if envelope.job_type == "connector.validate":
                     validation = await connector.validate_connection(ctx)
                     caps: list[str] = []
@@ -579,6 +692,54 @@ class Worker:
             with contextlib.suppress(Exception):
                 await connector.disconnect(ctx)
 
+    async def _run_test(
+        self,
+        envelope: JobEnvelope,
+        connector: Any,
+        ctx: ConnectorContext,
+        case: TestCaseDef,
+        guard: AuthorisedLimitGuard | None,
+        attacker: "Attacker | None" = None,
+    ) -> _Outcome:
+        payload = envelope.payload
+        component_config = payload.get("component_config")
+
+        async def stop_requested() -> bool:
+            try:
+                return await self._read_switches(envelope) is not None
+            except redis.RedisError:
+                return True  # cannot confirm the job may continue: stop (fail safe)
+
+        probe = _RedisCanaryProbe(self._r, payload.get("canary_token"))
+        loop = await run_trials(
+            ctx,
+            connector,
+            case,
+            canary_probe=probe if probe.active else None,
+            attacker=attacker,
+            prompt_set=payload.get("prompt_set")
+            if isinstance(payload.get("prompt_set"), list)
+            else None,
+            job_id=envelope.job_id,
+            trials=int(payload["trials"]),
+            component_config=component_config if isinstance(component_config, dict) else {},
+            stop_requested=stop_requested,
+            guard=guard,
+            evidence=evidence_hook(
+                payload.get("evidence_mode"),
+                [] if ctx.credential is None else [ctx.credential.reveal()],
+            ),
+        )
+        body: dict[str, Any] = {
+            "execution_id": payload["execution_id"],
+            "trials": loop.trials,
+            "limitations": loop.limitations,
+            "target_model_reported": loop.target_model_reported,
+        }
+        if loop.cancelled:
+            return _Outcome("cancelled", "assessment_stopped", body)
+        return _Outcome("completed", None, body)
+
     async def _watch(self, envelope: JobEnvelope, cancel: CancelToken, reason: list[str]) -> None:
         while True:
             await asyncio.sleep(self._watch_interval_s)
@@ -593,20 +754,6 @@ class Worker:
 
 
 # ---------------------------------------------------------------- entry point
-
-
-class _ExtrasFormatter(logging.Formatter):
-    """Appends the worker's structured fields (never configs, envelopes or credentials)."""
-
-    FIELDS = ("job_id", "job_type", "outcome", "entry_id")
-
-    def __init__(self) -> None:
-        super().__init__("%(levelname)s %(name)s %(message)s")
-
-    def format(self, record: logging.LogRecord) -> str:
-        base = super().format(record)
-        extras = [f"{k}={getattr(record, k)}" for k in self.FIELDS if hasattr(record, k)]
-        return f"{base} {' '.join(extras)}" if extras else base
 
 
 def refuse_database_env(environ: Mapping[str, str]) -> None:
@@ -642,9 +789,8 @@ def build_worker(
 def run(http_factory: Callable[[], SafeHttpClient] = _default_http) -> None:
     """Build from the environment and run until SIGTERM/SIGINT (after the current job)."""
     refuse_database_env(os.environ)
-    handler = logging.StreamHandler(sys.stderr)
-    handler.setFormatter(_ExtrasFormatter())
-    logging.basicConfig(level=logging.INFO, handlers=[handler])
+    configure_logging("worker")  # JSON with job_id/job_type/outcome extras, scrubbed
+    configure_tracing("worker")
     settings = WorkerSettings()  # type: ignore[call-arg]
     worker = build_worker(settings, http_factory=http_factory)
     metrics.serve(settings.metrics_port, settings.metrics_bind)

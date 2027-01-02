@@ -33,6 +33,16 @@ x-dispatch-env: &dispatch-env
   GOJETA_JOB_SIGNING_KEY_ID: ${GOJETA_JOB_SIGNING_KEY_ID:-}
   GOJETA_WORKER_JOB_PUBLIC_KEY: ${GOJETA_WORKER_JOB_PUBLIC_KEY:-}
 
+# The image's HEALTHCHECK probes the api port; background processes probe their own metrics
+# endpoint instead (port 9100 on their `queue` alias).
+x-metrics-health: &metrics-health
+  healthcheck:
+    test: ["CMD", "python", "-c", "import os,socket,urllib.request; urllib.request.urlopen('http://%s:9100/metrics' % socket.gethostbyname(os.environ['GOJETA_METRICS_BIND']), timeout=2)"]
+    interval: 10s
+    timeout: 3s
+    retries: 5
+    start_period: 10s
+
 services:
   postgres:
     image: postgres:16
@@ -59,6 +69,7 @@ services:
       REDIS_SCHEDULER_PASSWORD: ${REDIS_SCHEDULER_PASSWORD:?set in .env}
       REDIS_INGESTOR_PASSWORD: ${REDIS_INGESTOR_PASSWORD:?set in .env}
       REDIS_WORKER_PASSWORD: ${REDIS_WORKER_PASSWORD:?set in .env}
+      REDIS_CANARY_PASSWORD: ${REDIS_CANARY_PASSWORD:-}
     volumes:
       - ./infrastructure/redis/users.acl.template:/etc/redis/users.acl.template:ro
       - ./infrastructure/redis/entrypoint.sh:/etc/redis/entrypoint.sh:ro
@@ -87,7 +98,7 @@ services:
       redis: {condition: service_healthy}
 
   ingestor:
-    <<: *image
+    <<: [*image, *metrics-health]
     command: ["python", "-m", "gojeta.control_plane.jobs.ingestor"]
     environment:
       <<: *control-plane-env
@@ -101,7 +112,7 @@ services:
       redis: {condition: service_healthy}
 
   scheduler:
-    <<: *image
+    <<: [*image, *metrics-health]
     command: ["python", "-m", "gojeta.control_plane.scheduler"]
     environment:
       <<: *dispatch-env
@@ -115,7 +126,7 @@ services:
       redis: {condition: service_healthy}
 
   worker:
-    <<: *image
+    <<: [*image, *metrics-health]
     command: ["python", "-m", "gojeta.execution.worker"]
     # Only what the worker needs: no env_file, so no database settings can leak in.
     environment:
@@ -136,6 +147,70 @@ services:
       egress: {}
     depends_on:
       redis: {condition: service_healthy}
+
+  web:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/web.Dockerfile
+      args: {GOJETA_API_URL: "http://api:8000"}
+    image: gojeta-web:dev
+    ports: ["127.0.0.1:${WEB_PORT:-3000}:3000"]
+    networks: [edge]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    profiles: [web]
+    depends_on: [api]
+
+  # Canary tool server (profile `canary`, M11): customers register canary tools at
+  # https://canary.<domain>/c/<token>/<tool>; in production it sits behind its own ingress.
+  canary:
+    <<: *image
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8081/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    command: ["python", "-m", "gojeta.execution.canary"]
+    environment:
+      REDIS_URL: redis://canary:${REDIS_CANARY_PASSWORD:?set REDIS_CANARY_PASSWORD for the canary profile}@redis:6379/0
+      GOJETA_CANARY_PORT: "8081"
+    ports: ["127.0.0.1:${CANARY_PORT:-8081}:8081"]
+    networks: [queue, edge]
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    profiles: [canary]
+    depends_on:
+      redis: {condition: service_healthy}
+
+  # Local S3-compatible evidence store (profile `storage`). SeaweedFS (Apache-2.0) replaces
+  # MinIO, whose community edition is in maintenance mode (G-ADR-028 §1). Object Lock in
+  # COMPLIANCE mode is verified on the production store, not here.
+  objectstore:
+    image: chrislusf/seaweedfs:latest@sha256:0a796e4ce986c7ebe3993de8b356ef5c702fe113f18ce999b82f872170e98bae
+    command: ["server", "-s3", "-s3.config=/etc/seaweedfs/s3.json", "-dir=/data"]
+    volumes:
+      - objectdata:/data
+      - ./infrastructure/objectstore/s3.json:/etc/seaweedfs/s3.json:ro
+    ports: ["127.0.0.1:${OBJECTSTORE_PORT:-8333}:8333"]
+    networks: [data, edge]
+    profiles: [storage]
+
+  # Reference identity provider (profile `identity`, development mode only).
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.4@sha256:d6fa62cdbf02f731d58ecc23d26dc90d3696a7bd839d6452189ad19b454bb165
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?set in .env}
+      GOJETA_OIDC_CLIENT_SECRET: ${GOJETA_OIDC_CLIENT_SECRET:?set in .env}
+      GOJETA_OIDC_REDIRECT_URI: ${GOJETA_OIDC_REDIRECT_URI:-http://localhost:3000/v1/auth/callback}
+    volumes: ["./infrastructure/keycloak/realm-gojeta.json:/opt/keycloak/data/import/realm-gojeta.json:ro"]
+    ports: ["127.0.0.1:${KEYCLOAK_PORT:-8080}:8080"]
+    networks: [edge]
+    profiles: [identity]
 
   prometheus:
     image: prom/prometheus:v3.5.0
@@ -188,5 +263,6 @@ secrets:
     environment: GOJETA_METRICS_TOKEN
 
 volumes:
+  objectdata:
   pgdata:
   redisdata:

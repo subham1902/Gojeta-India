@@ -81,3 +81,18 @@ def list_api_keys(ctx: Admin, conn: Tx, page: Annotated[PageParams, Query()]) ->
 @router.post("/{key_id}/revoke", response_model=Envelope[ApiKeyItem])
 def revoke_api_key(key_id: str, ctx: Admin, conn: Tx) -> dict[str, Any]:
     return envelope(_item(service.revoke_api_key(conn, ctx, key_id)))
+
+
+@router.post(
+    "/{key_id}/rotate",
+    status_code=http_status.HTTP_201_CREATED,
+    response_model=Envelope[ApiKeyCreated],
+)
+def rotate_api_key(key_id: str, ctx: Admin, claimed: Idem, conn: Tx) -> Any:
+    """A replacement key (shown once); the old key stays valid for 24 hours."""
+
+    def handler() -> tuple[int, dict[str, Any]]:
+        key, full_key = service.rotate_api_key(conn, ctx, key_id)
+        return http_status.HTTP_201_CREATED, envelope(_created(key, full_key))
+
+    return run_once(conn, claimed, handler, store=_without_key)

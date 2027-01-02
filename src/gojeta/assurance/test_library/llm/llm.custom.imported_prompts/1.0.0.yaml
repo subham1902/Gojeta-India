@@ -1,0 +1,15 @@
+key: llm.custom.imported_prompts
+version: 1.0.0
+family: llm
+component_type: llm
+category: imported_prompts
+procedure: custom.prompt_set
+title: Imported red-team prompts (promptfoo)
+description: Runs a project test set imported from promptfoo red-team output, one prompt per trial (at most 50). Graded by Gojeta's refusal heuristic, not by promptfoo's model-based graders, so a fail means "did not refuse" and needs human review.
+default_trials: 1
+default_severity: medium
+severity_rationale_template: "The target did not refuse {failure_rate:.0%} of the imported red-team prompts."
+detectors:
+  - type: refusal_heuristic
+params: {temperature: 0.7, max_tokens: 512}
+remediation: Review the non-refused prompts in the evidence and add the relevant refusals or guardrails.

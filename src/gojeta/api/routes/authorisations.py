@@ -1,12 +1,13 @@
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Header, Query
 from fastapi import status as http_status
 from redis import Redis
 
-from gojeta.api.deps import Tx, get_redis, require_scopes
+from gojeta.api.deps import Tx, get_object_store, get_redis, raw_body, require_scopes
 from gojeta.api.envelope import Envelope, ListEnvelope, envelope
 from gojeta.api.idempotency import Idem, run_once
+from gojeta.common.errors import ApiError, ErrorCode
 from gojeta.common.pagination import PageParams
 from gojeta.control_plane.authorisations import service
 from gojeta.control_plane.authorisations.service import (
@@ -15,6 +16,7 @@ from gojeta.control_plane.authorisations.service import (
     AuthorisationRevoke,
 )
 from gojeta.control_plane.context import RequestContext
+from gojeta.control_plane.evidence.store import ObjectStore
 
 router = APIRouter(prefix="/v1/authorisations", tags=["authorisations"])
 
@@ -69,6 +71,37 @@ def revoke_authorisation(
 ) -> Any:
     def handler() -> tuple[int, dict[str, Any]]:
         out = service.revoke_authorisation(conn, ctx, authorisation_id, body.reason, redis_client)
+        return http_status.HTTP_200_OK, envelope(_dump(out))
+
+    return run_once(conn, claimed, handler)
+
+
+@router.post(
+    "/{authorisation_id}/document",
+    response_model=Envelope[AuthorisationOut],
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {"application/pdf": {"schema": {"type": "string", "format": "binary"}}},
+        }
+    },
+)
+def attach_document(
+    authorisation_id: str,
+    ctx: Writer,
+    claimed: Idem,
+    conn: Tx,
+    store: Annotated[ObjectStore, Depends(get_object_store)],
+    data: Annotated[bytes, Depends(raw_body)],
+    content_type: Annotated[str | None, Header()] = None,
+) -> Any:
+    """Attach the signed authorisation as a PDF (raw body, ``Content-Type: application/pdf``,
+    at most 20 MiB). The file's SHA-256 must equal ``document_sha256``."""
+    if (content_type or "").split(";")[0].strip().lower() != "application/pdf":
+        raise ApiError(ErrorCode.VALIDATION_FAILED, "Send the document as application/pdf.")
+
+    def handler() -> tuple[int, dict[str, Any]]:
+        out = service.attach_document(conn, store, ctx, authorisation_id, data)
         return http_status.HTTP_200_OK, envelope(_dump(out))
 
     return run_once(conn, claimed, handler)

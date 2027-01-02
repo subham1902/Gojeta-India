@@ -34,6 +34,16 @@ def test_rls_enabled_and_forced_on_every_tenant_table(migrated_db: Any) -> None:
         "ai_systems",
         "system_components",
         "system_config_versions",
+        "assessments",
+        "test_executions",
+        "trials",
+        "execution_jobs",
+        "evidence_artifacts",
+        "findings",
+        "finding_executions",
+        "finding_evidence",
+        "finding_status_history",
+        "reports",
     }
     assert all(r[1] and r[2] for r in rows), rows
     assert names <= policies, names - policies

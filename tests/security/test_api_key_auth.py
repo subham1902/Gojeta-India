@@ -197,7 +197,9 @@ def _tx_app(settings_for_db: Any, monkeypatch: pytest.MonkeyPatch, fail_commit: 
 
 
 def _name(settings_for_db: Any, org: Any) -> str:
-    return str(_owner_sql(settings_for_db, org.org_id, "SELECT name FROM organisations")[0][0])
+    # The owner can read every organisation (identity lookup policy, 0011): filter by id.
+    rows = _owner_sql(settings_for_db, org.org_id, "SELECT name, id FROM organisations")
+    return str(next(r[0] for r in rows if r[1] == org.org_id))
 
 
 def test_get_tx_commits_on_success(

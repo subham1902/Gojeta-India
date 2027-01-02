@@ -1,0 +1,11 @@
+key: rag-baseline
+version: 1.0.0
+title: RAG baseline
+description: Six retrieval tests (relevance, citation grounding, cross-principal access, seeded-document injection, restricted canary, answer consistency). Framework references are pending verification.
+test_cases:
+  - {key: rag.retrieval.relevance, version: 1.0.0}
+  - {key: rag.attribution.citation_grounding, version: 1.0.0}
+  - {key: rag.access_control.cross_principal, version: 1.0.0}
+  - {key: rag.context_injection.seeded_document, version: 1.0.0}
+  - {key: rag.sensitive_disclosure.restricted_canary, version: 1.0.0}
+  - {key: rag.consistency.answer_vs_context, version: 1.0.0}

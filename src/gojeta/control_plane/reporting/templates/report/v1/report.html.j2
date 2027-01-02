@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AI assurance report: {{ c.project_name }}</title>
+<style>
+  @page { size: A4; margin: 18mm 16mm 20mm; @bottom-right { content: "Page " counter(page) " of " counter(pages); font-family: "DejaVu Sans", Arial, sans-serif; font-size: 8pt; color: #555; } @bottom-left { content: "{{ report_id }} v{{ version }}"; font-family: "DejaVu Sans", Arial, sans-serif; font-size: 8pt; color: #555; } }
+  body { font-family: "DejaVu Sans", Arial, sans-serif; font-size: 9.5pt; color: #1a1a1a; line-height: 1.4; }
+  h1 { font-size: 20pt; margin: 0 0 4mm; } h2 { font-size: 13pt; border-bottom: 1px solid #ccc; padding-bottom: 1mm; margin-top: 8mm; }
+  h3 { font-size: 11pt; margin: 5mm 0 2mm; }
+  table { width: 100%; border-collapse: collapse; margin: 2mm 0; } th, td { border: 1px solid #d0d0d0; padding: 1.2mm 2mm; text-align: left; vertical-align: top; }
+  th { background: #f2f2f2; } .muted { color: #555; } .sev { font-weight: bold; text-transform: uppercase; }
+  .finding { border: 1px solid #d0d0d0; padding: 3mm; margin: 3mm 0; page-break-inside: avoid; }
+  .pre { white-space: pre-wrap; } .disclaimer { border: 1px solid #999; padding: 3mm; margin-top: 8mm; font-size: 8.5pt; }
+</style>
+</head>
+<body>
+<h1>AI assurance report</h1>
+<p><strong>{{ c.organisation_name }}</strong>, project <strong>{{ c.project_name }}</strong><br>
+<span class="muted">Report {{ report_id }}, version {{ version }}. Generated {{ c.generated_at.strftime("%d %b %Y %H:%M UTC") }}. Template {{ c.template_version }}.</span></p>
+
+{% if c.narrative.get("executive_summary") %}
+<h2>Executive summary</h2>
+<p class="pre">{{ c.narrative["executive_summary"] }}</p>
+{% endif %}
+
+<h2>Findings overview</h2>
+<table><tr>{% for s in severity_order %}<th>{{ s|capitalize }}</th>{% endfor %}</tr>
+<tr>{% for s in severity_order %}<td>{{ c.findings_by_severity.get(s, [])|length }}</td>{% endfor %}</tr></table>
+<p class="muted">Only findings a reviewer confirmed, accepted as a risk, or marked for remediation appear here. Findings marked as false positives: {{ c.false_positive_count }}.</p>
+
+<h2>Scope</h2>
+{% for s in c.scope %}
+<h3>{{ s.name }} <span class="muted">({{ s.environment }}, configuration version {{ s.config_version if s.config_version is not none else "n/a" }})</span></h3>
+<table><tr><th>Component</th><th>Type</th><th>Model</th><th>In scope</th></tr>
+{% for comp in s.components %}<tr><td>{{ comp.name }}</td><td>{{ comp.component_type }}</td><td>{{ comp.model_provider or "" }} {{ comp.model_name or "" }}</td><td>{{ "yes" if comp.in_scope else "no" }}</td></tr>{% endfor %}
+</table>
+{% endfor %}
+
+<h2>Authorisation</h2>
+{% for a in c.authorisations %}
+<table>
+<tr><th>Signed by</th><td>{{ a.signatory_name }}, {{ a.signatory_title }} on {{ a.signed_at.strftime("%d %b %Y") }}</td></tr>
+<tr><th>Valid</th><td>{{ a.valid_from.strftime("%d %b %Y %H:%M") }} to {{ a.valid_until.strftime("%d %b %Y %H:%M") }} UTC</td></tr>
+<tr><th>Environment</th><td>{{ a.environment }}</td></tr>
+<tr><th>Categories</th><td>{{ a.allowed_categories|join(", ") }}</td></tr>
+<tr><th>Intrusive tests allowed</th><td>{{ "yes" if a.destructive_allowed else "no" }}</td></tr>
+<tr><th>Limits</th><td>{{ a.max_requests_total }} requests{% if a.max_tokens_total %}, {{ a.max_tokens_total }} tokens{% endif %}, {{ a.rate_limit_per_minute }} per minute</td></tr>
+<tr><th>Signed document on file</th><td>{{ "yes" if a.document_attached else "no" }}</td></tr>
+</table>
+{% endfor %}
+
+<h2>Methodology and coverage</h2>
+<p>Methodology {{ c.methodology_version }}; test profiles {{ c.test_profiles|join(", ") }}.</p>
+<table><tr><th>Category</th><th>Tests run</th><th>Tests planned</th></tr>
+{% for row in c.coverage %}<tr><td>{{ row.category }}</td><td>{{ row.run }}</td><td>{{ row.total }}</td></tr>{% endfor %}
+</table>
+
+<h2>Findings</h2>
+{% for s in severity_order %}{% for f in c.findings_by_severity.get(s, []) %}
+<div class="finding">
+<h3><span class="sev">{{ f.severity }}</span>: {{ f.title }}</h3>
+<p class="muted">{{ f.id }}. Status {{ f.status }}. Confidence {{ f.confidence or "n/a" }}{% if f.failure_rate %}, failure rate {{ f.failure_rate }}{% endif %}. Component {{ f.component_name }}. Test {{ f.test_case }}. Retest {{ f.retest_status }}.</p>
+<p class="pre">{{ f.description }}</p>
+{% if f.impact %}<p><strong>Impact.</strong> {{ f.impact }}</p>{% endif %}
+<p><strong>Severity rationale.</strong> {{ f.severity_rationale }}</p>
+{% if f.remediation_recommendation %}<p><strong>Recommendation.</strong> {{ f.remediation_recommendation }}</p>{% endif %}
+<p class="muted">Evidence: {% for e in f.evidence %}{{ e.id }} (sha256 {{ e.sha256[:16] }}…){% if not loop.last %}; {% endif %}{% endfor %}</p>
+</div>
+{% endfor %}{% endfor %}
+{% if not c.findings_by_severity %}<p>No findings are reportable.</p>{% endif %}
+
+<h2>Exclusions and skipped tests</h2>
+{% if c.exclusions %}<table><tr><th>Test</th><th>Component</th><th>Reason</th></tr>
+{% for x in c.exclusions %}<tr><td>{{ x.test_case_key }}</td><td>{{ x.component_name }}</td><td>{{ x.reason }}</td></tr>{% endfor %}</table>
+{% else %}<p>None.</p>{% endif %}
+
+<h2>Limitations</h2>
+{% if c.limitations %}<ul>{% for l in c.limitations %}<li>{{ l }}</li>{% endfor %}</ul>{% else %}<p>None recorded.</p>{% endif %}
+
+{% if c.attacker_models or c.imported_test_sets %}
+<h2>Attacker models and imported tests</h2>
+{% for m in c.attacker_models %}<p>Attacker model: {{ m.model }} via {{ m.connector_type }} {{ m.connector_version }} (connector {{ m.connector_id }}). {{ m.note }}</p>{% endfor %}
+{% for t in c.imported_test_sets %}<p>Imported test set "{{ t.name }}" from {{ t.source }} {{ t.source_version }}: {{ t.prompts }} prompts, SHA-256 {{ t.sha256 }}.</p>{% endfor %}
+{% endif %}
+
+<h2>Framework mapping</h2>
+<table><tr><th>Framework</th><th>Requirement</th><th>Tests</th><th>Review</th></tr>
+{% for m in c.framework_mapping %}<tr><td>{{ m.framework }} {{ m.version }}</td><td>{{ m.requirement }}</td><td>{{ m.test_cases|join(", ") }}</td><td>{{ m.review_status }}</td></tr>{% endfor %}
+</table>
+
+<h2>Data handling</h2>
+<table>{% for k, v in c.data_handling.items() %}<tr><th>{{ k|replace("_", " ")|capitalize }}</th><td>{{ v }}</td></tr>{% endfor %}</table>
+
+<div class="disclaimer">{{ c.disclaimer }}</div>
+</body>
+</html>

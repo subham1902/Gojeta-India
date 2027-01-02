@@ -8,7 +8,7 @@ import hashlib
 import json
 import re
 from datetime import UTC, datetime
-from typing import Any, Literal, Protocol, Self
+from typing import TYPE_CHECKING, Any, Literal, Protocol, Self
 
 from pydantic import (
     BaseModel,
@@ -27,6 +27,9 @@ from gojeta.common.jobs.scope import AllowlistEntry, covers_url
 from gojeta.common.pagination import Page, decode_cursor, encode_cursor
 from gojeta.control_plane.audit.service import record_audit
 from gojeta.control_plane.context import RequestContext
+
+if TYPE_CHECKING:
+    from gojeta.control_plane.evidence.store import ObjectStore
 
 Environment = Literal["staging", "production"]
 StoredStatus = Literal["active", "revoked"]
@@ -406,3 +409,46 @@ def find_covering_all(
         if all(covers(a, url, now) for url in urls):
             return a
     return None
+
+
+MAX_DOCUMENT_BYTES = 20 * 1024 * 1024
+
+
+def attach_document(
+    conn: Connection, store: "ObjectStore", ctx: RequestContext, auth_id: str, data: bytes
+) -> AuthorisationOut:
+    """Attach the signed authorisation PDF as evidence (ROADMAP M7). Once only; the file must
+    hash to the ``document_sha256`` recorded when the authorisation was created."""
+    from gojeta.control_plane.evidence.service import put_artifact
+
+    current = get_authorisation(conn, ctx, auth_id)
+    if current.document_evidence_id is not None:
+        raise ApiError(ErrorCode.CONFLICT, "A document is already attached.")
+    if len(data) > MAX_DOCUMENT_BYTES:
+        raise ApiError(ErrorCode.VALIDATION_FAILED, "The document exceeds 20 MiB.")
+    if not data.startswith(b"%PDF-"):
+        raise ApiError(ErrorCode.VALIDATION_FAILED, "The document must be a PDF.")
+    sha = hashlib.sha256(data).hexdigest()
+    if sha != current.document_sha256:
+        raise ApiError(
+            ErrorCode.CONFLICT,
+            "The document does not match the authorisation's document_sha256.",
+            {"computed_sha256": sha},
+        )
+    eid, _ = put_artifact(
+        conn, store, ctx.organisation_id, project_id=current.project_id, kind="document",
+        data=data, content_type="application/pdf", captured_by=ctx.actor_id,
+        provenance={"authorisation_id": auth_id},
+    )  # fmt: skip
+    conn.execute(
+        text(
+            "UPDATE authorisations SET document_evidence_id = :e"
+            " WHERE id = :id AND organisation_id = :o"
+        ),
+        {"e": eid, "id": auth_id, "o": ctx.organisation_id},
+    )
+    record_audit(
+        conn, ctx, action="authorisation.document_attached", resource_type="authorisation",
+        resource_id=auth_id, details={"evidence_id": eid, "sha256": sha},
+    )  # fmt: skip
+    return get_authorisation(conn, ctx, auth_id)

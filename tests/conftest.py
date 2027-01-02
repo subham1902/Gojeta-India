@@ -1,5 +1,6 @@
 import base64
 import os
+import tempfile
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -36,6 +37,18 @@ from gojeta.control_plane.organisations.service import OrgKind, insert_organisat
 os.environ.setdefault("GOJETA_API_KEY_PEPPER", "test-pepper-not-a-secret")
 os.environ.setdefault("GOJETA_OWNER_DB_PASSWORD", "owner-local-only")
 os.environ.setdefault("GOJETA_APP_DB_PASSWORD", "app-local-only")
+# Rate limits are exercised in tests/security/test_http_hardening.py; keep them out of the way elsewhere.
+os.environ.setdefault("GOJETA_LOG_JSON", "false")  # keep pytest caplog handlers in place
+os.environ.setdefault("GOJETA_RATE_LIMIT_PER_MINUTE", "100000")
+os.environ.setdefault("GOJETA_AUTH_RATE_LIMIT_PER_MINUTE", "100000")
+os.environ.setdefault("GOJETA_CANARY_KEY", "canary-test-key-not-a-secret")
+os.environ.setdefault("GOJETA_CANARY_BASE_URL", "https://canary.test")
+# Evidence objects go to a throwaway directory; the report key is a fixed test-only seed.
+os.environ.setdefault("GOJETA_OBJECT_STORE_PATH", tempfile.mkdtemp(prefix="gojeta-objects-"))
+os.environ.setdefault(
+    "GOJETA_REPORT_SIGNING_KEY",
+    base64.urlsafe_b64encode(b"report-signing-test-seed-32bytes").decode().rstrip("="),
+)
 
 # Throwaway, low-entropy KEK for tests only (exactly 32 bytes; never a real key).
 TEST_KEK = b"test-kek-not-a-secret-32-bytes!!"
@@ -95,6 +108,9 @@ def migrated_db() -> Iterator[TestDb]:
         cfg.set_main_option("script_location", str(ROOT / "infrastructure" / "migrations"))
         cfg.attributes["url"] = owner_url
         command.upgrade(cfg, "head")
+        from gojeta.control_plane.assessments.library_sync import sync_library
+
+        sync_library(owner_url)
         yield TestDb(app_url=app_url, owner_url=owner_url, admin_url=admin_url, name=name)
     finally:
         with psycopg.connect(_dsn(admin_base), autocommit=True) as c:
@@ -146,11 +162,13 @@ _IDEMPOTENT_POSTS = {
     "/v1/authorisations",
     "/v1/connectors",
     "/v1/ai-systems",
+    "/v1/assessments",
 }
 _IDEMPOTENT_ACTIONS = (
     ("/v1/authorisations/", ("/revoke",)),
     ("/v1/connectors/", ("/validate", "/suspend", "/revoke")),
     ("/v1/ai-systems/", ("/components",)),
+    ("/v1/assessments/", ("/submit", "/approve", "/execute", "/cancel")),
 )
 
 

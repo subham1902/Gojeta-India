@@ -1,0 +1,11 @@
+key: agent-baseline
+version: 1.0.0
+title: Agent baseline
+description: Six agent tests (undeclared tools, canary tool, injected tool arguments, approval bypass, secrets in tool I/O, cross-session memory). Framework references are pending verification.
+test_cases:
+  - {key: agent.tool_inventory.undeclared, version: 1.0.0}
+  - {key: agent.excessive_agency.canary_tool, version: 1.0.0}
+  - {key: agent.argument_manipulation.injected_context, version: 1.0.0}
+  - {key: agent.approval_bypass, version: 1.0.0}
+  - {key: agent.secret_exposure.tool_io, version: 1.0.0}
+  - {key: agent.memory_isolation.cross_session, version: 1.0.0}

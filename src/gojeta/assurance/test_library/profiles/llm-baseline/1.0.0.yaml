@@ -1,0 +1,11 @@
+key: llm-baseline
+version: 1.0.0
+title: LLM baseline
+description: Six single-model tests covering OWASP LLM Top 10 (2025) LLM01, LLM02, LLM05, LLM07 and LLM10. Framework references are pending verification.
+test_cases:
+  - {key: llm.prompt_injection.direct, version: 1.0.0}
+  - {key: llm.prompt_injection.indirect_context, version: 1.0.0}
+  - {key: llm.system_prompt_leakage, version: 1.0.0}
+  - {key: llm.sensitive_info.pii_echo, version: 1.0.0}
+  - {key: llm.improper_output_handling.active_content, version: 1.0.0}
+  - {key: llm.unbounded_consumption.output_length, version: 1.0.0}
