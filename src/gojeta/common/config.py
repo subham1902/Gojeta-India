@@ -47,6 +47,23 @@ class Settings(BaseSettings):
     worker_job_private_key: SecretStr | None = Field(
         default=None, validation_alias="GOJETA_WORKER_JOB_PRIVATE_KEY"
     )
+    # Object storage (G-ADR-028 §1): "local" (dev/test only) or "s3" (S3 API, e.g. MinIO).
+    object_store: Literal["local", "s3"] = Field(
+        default="local", validation_alias="GOJETA_OBJECT_STORE"
+    )
+    object_store_path: str = Field(
+        default=".data/objects", validation_alias="GOJETA_OBJECT_STORE_PATH"
+    )
+    s3_bucket: str = Field(default="gojeta-evidence", validation_alias="GOJETA_S3_BUCKET")
+    s3_endpoint_url: str | None = Field(default=None, validation_alias="GOJETA_S3_ENDPOINT_URL")
+    s3_region: str = Field(default="ap-south-1", validation_alias="GOJETA_S3_REGION")
+    # Report signing (Ed25519, base64url raw 32-byte seed) and its key id.
+    report_signing_key: SecretStr | None = Field(
+        default=None, validation_alias="GOJETA_REPORT_SIGNING_KEY"
+    )
+    report_signing_key_id: str = Field(
+        default="report-dev-1", validation_alias="GOJETA_REPORT_SIGNING_KEY_ID"
+    )
     metrics_token: SecretStr | None = Field(default=None, validation_alias="GOJETA_METRICS_TOKEN")
     metrics_port: int = Field(default=9100, ge=1, le=65535, validation_alias="GOJETA_METRICS_PORT")
     metrics_bind: str = Field(default="127.0.0.1", validation_alias="GOJETA_METRICS_BIND")

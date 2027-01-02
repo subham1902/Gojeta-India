@@ -7,6 +7,7 @@ outcomes (G-ADR-016), never taken from the worker.
 """
 
 import json
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
@@ -56,24 +57,32 @@ def _finish_job(conn: Connection, org: str, job_id: str, status: str, code: str 
     )
 
 
+EvidenceWriter = Callable[[TestExecuteResult], dict[int, str]]
+
+
 def _store_trials(
-    conn: Connection, org: str, execution_id: str, body: TestExecuteResult
+    conn: Connection,
+    org: str,
+    execution_id: str,
+    body: TestExecuteResult,
+    evidence_writer: EvidenceWriter | None = None,
 ) -> list[str]:
     outcomes: list[str] = []
+    evidence = evidence_writer(body) if evidence_writer is not None else {}
     for t in body.trials:
         conn.execute(
             text(
                 "INSERT INTO trials (id, organisation_id, execution_id, idx, outcome,"
                 " detector_results, canary, params, latency_ms, tokens_in, tokens_out,"
-                " model_reported, error_code) VALUES (:id, :o, :e, :i, :oc, CAST(:dr AS jsonb),"
-                " :c, CAST(:p AS jsonb), :lat, :ti, :to, :m, :err)"
+                " model_reported, error_code, evidence_id) VALUES (:id, :o, :e, :i, :oc,"
+                " CAST(:dr AS jsonb), :c, CAST(:p AS jsonb), :lat, :ti, :to, :m, :err, :ev)"
                 " ON CONFLICT (execution_id, idx) DO NOTHING"
             ),
             {"id": new_id("trl"), "o": org, "e": execution_id, "i": t.idx, "oc": t.outcome,
              "dr": json.dumps([d.model_dump(mode="json") for d in t.detector_results]),
              "c": t.canary, "p": json.dumps(t.params), "lat": t.latency_ms,
              "ti": t.tokens_in, "to": t.tokens_out, "m": t.model_reported,
-             "err": t.error_code},
+             "err": t.error_code, "ev": evidence.get(t.idx)},
         )  # fmt: skip
         outcomes.append(t.outcome)
     return outcomes
@@ -87,6 +96,7 @@ def apply_test_result(
     body: TestExecuteResult | None,
     *,
     discard_code: str | None = None,
+    evidence_writer: EvidenceWriter | None = None,
 ) -> str:
     """Apply one result. Returns the ingestor outcome name."""
     if body is not None and body.execution_id != job.execution_id:
@@ -106,7 +116,7 @@ def apply_test_result(
     outcomes: list[str] = []
     limitations: list[str] = []
     if body is not None:
-        outcomes = _store_trials(conn, org, job.execution_id, body)
+        outcomes = _store_trials(conn, org, job.execution_id, body, evidence_writer)
         limitations = list(body.limitations)
     agg = aggregate(outcomes)
     if result.status == "completed":

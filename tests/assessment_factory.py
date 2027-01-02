@@ -22,6 +22,11 @@ ASM_SCOPES = [
     "systems:write",
     "assessments:read",
     "assessments:write",
+    "evidence:read",
+    "findings:read",
+    "findings:write",
+    "reports:read",
+    "reports:write",
 ]
 LLM_CATEGORIES = [
     "prompt_injection",

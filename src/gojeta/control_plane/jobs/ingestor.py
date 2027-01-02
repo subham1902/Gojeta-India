@@ -38,6 +38,7 @@ from typing import Any, Literal, Protocol
 from pydantic import ValidationError
 from sqlalchemy import Connection, Engine, text
 
+from gojeta.common.config import get_settings
 from gojeta.common.jobs.protocol import (
     HealthResult,
     JobResult,
@@ -54,6 +55,7 @@ from gojeta.control_plane.assessments.results import (
     fail_test_job,
     lock_test_job,
 )
+from gojeta.control_plane.assessments.service import evidence_mode
 from gojeta.control_plane.audit.service import record_audit
 from gojeta.control_plane.connectors.lifecycle import (
     Event,
@@ -63,6 +65,8 @@ from gojeta.control_plane.connectors.lifecycle import (
 )
 from gojeta.control_plane.context import RequestContext
 from gojeta.control_plane.db import system_transaction, tenant_transaction
+from gojeta.control_plane.evidence.service import check_trial_evidence, store_trial_evidence
+from gojeta.control_plane.evidence.store import ObjectStore, object_store_from_settings
 
 logger = logging.getLogger("gojeta.control_plane.ingestor")
 
@@ -143,7 +147,9 @@ class ResultIngestor:
         engine: Engine | None = None,
         consumer: str = "ingestor-1",
         clock: Callable[[], datetime] = utcnow,
+        object_store: ObjectStore | None = None,
     ) -> None:
+        self.object_store = object_store
         self.queue = queue
         self.engine = engine
         self.consumer = consumer
@@ -286,18 +292,41 @@ class ResultIngestor:
             discard = "authorisation_revoked"
         elif auth.valid_until <= now:
             discard = "authorisation_expired"
-        else:
-            discard = self._verify_evidence(conn, org, job, body)
-        outcome = apply_test_result(conn, org, job, result, body, discard_code=discard)
+        elif body is not None:
+            discard = check_trial_evidence(
+                body, evidence_mode(conn, service_context(org, "ingestor"))
+            )
+        writer = None
+        if body is not None and discard is None:
+            writer = self._evidence_writer(conn, org, job)
+        outcome = apply_test_result(
+            conn, org, job, result, body, discard_code=discard, evidence_writer=writer
+        )
         if outcome == "discarded":
             self.metrics[f"discarded:{discard or 'execution_not_running'}"] += 1
         return outcome  # type: ignore[return-value]
 
-    def _verify_evidence(
-        self, conn: Connection, org: str, job: Any, body: TestExecuteResult | None
-    ) -> str | None:
-        """M7 hook: store and verify trial evidence. Returns a discard code on mismatch."""
-        return None
+    def _evidence_writer(
+        self, conn: Connection, org: str, job: Any
+    ) -> Callable[[TestExecuteResult], dict[int, str]]:
+        def write(body: TestExecuteResult) -> dict[int, str]:
+            if not any(t.evidence is not None for t in body.trials):
+                return {}
+            project_id = conn.execute(
+                text("SELECT project_id FROM assessments WHERE id = :a AND organisation_id = :o"),
+                {"a": job.assessment_id, "o": org},
+            ).scalar_one()
+            return store_trial_evidence(
+                conn, self._store(), org, project_id=project_id,
+                assessment_id=job.assessment_id, execution_id=job.execution_id, body=body,
+            )  # fmt: skip
+
+        return write
+
+    def _store(self) -> ObjectStore:
+        if self.object_store is None:
+            self.object_store = object_store_from_settings(get_settings())
+        return self.object_store
 
     @staticmethod
     def _lock_connector(conn: Connection, org: str, connector_id: str) -> Any:
@@ -597,7 +626,6 @@ class ResultIngestor:
 
 
 def main() -> None:  # pragma: no cover - process entry point
-    from gojeta.common.config import get_settings
     from gojeta.common.jobs.queue import RedisStreamsQueue
 
     logging.basicConfig(level=logging.INFO)

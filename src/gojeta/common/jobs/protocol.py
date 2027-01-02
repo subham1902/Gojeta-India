@@ -5,6 +5,7 @@ UTC at construction, so canonical JSON always renders them with a ``Z`` suffix.
 """
 
 import base64
+import hashlib
 import json
 import os
 import re
@@ -44,6 +45,7 @@ __all__ = [
     "b64url_decode",
     "b64url_encode",
     "canonical_json",
+    "evidence_digest",
     "new_nonce",
     "parse_result_body",
     "parse_test_result",
@@ -298,6 +300,15 @@ class TestExecuteResult(_Model):
     trials: list[TrialRecord] = Field(max_length=50)
     limitations: list[_Text] = Field(default_factory=list, max_length=16)
     target_model_reported: Annotated[str, StringConstraints(max_length=200)] | None = None
+
+
+def evidence_digest(evidence: dict[str, Any]) -> str:
+    """SHA-256 over the canonical JSON of a trial's evidence without its ``sha256`` field.
+
+    The worker computes it; the ingestor recomputes it before storing anything (G-ADR-028)."""
+    body = {k: v for k, v in evidence.items() if k != "sha256"}
+    raw = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(raw.encode()).hexdigest()
 
 
 def parse_test_result(body: dict[str, Any]) -> TestExecuteResult:

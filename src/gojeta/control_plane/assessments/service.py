@@ -602,6 +602,18 @@ def _check_pins(conn: Connection, ctx: RequestContext, row: Any) -> None:
         )
 
 
+EVIDENCE_MODES = ("full", "redacted", "metadata_only")
+
+
+def evidence_mode(conn: Connection, ctx: RequestContext) -> str:
+    """The organisation's evidence mode (``organisations.policy``); unknown means redacted."""
+    mode = conn.execute(
+        text("SELECT policy->>'evidence_mode' FROM organisations WHERE id = :o"),
+        {"o": ctx.organisation_id},
+    ).scalar_one_or_none()
+    return mode if mode in EVIDENCE_MODES else "redacted"
+
+
 def execute_assessment(
     conn: Connection, ctx: RequestContext, aid: str, now: datetime
 ) -> tuple[AssessmentOut, list[PendingJob]]:
@@ -632,6 +644,7 @@ def execute_assessment(
     )
     pending: list[PendingJob] = []
     expires = min(now + TEST_JOB_TTL, a.valid_until)
+    mode = evidence_mode(conn, ctx)
     for e in executions:
         if e.cstatus not in ACTIVE_CONNECTOR:
             raise ApiError(
@@ -677,6 +690,7 @@ def execute_assessment(
                     "test_case": e.definition,
                     "trials": e.trials_requested,
                     "component_config": e.component_config,
+                    "evidence_mode": mode,
                 },
                 max_requests=e.trials_requested * RETRY_ALLOWANCE,
                 table="execution_jobs",

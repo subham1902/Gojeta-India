@@ -20,6 +20,7 @@ from gojeta.control_plane.api_keys.service import (
 )
 from gojeta.control_plane.context import RequestContext
 from gojeta.control_plane.db import tenant_transaction
+from gojeta.control_plane.evidence.store import ObjectStore, object_store_from_settings
 from gojeta.control_plane.jobs.dispatcher import Dispatcher, JobKeysNotConfigured
 from gojeta.control_plane.secrets.local import LocalEncryptedSecretStore
 from gojeta.control_plane.secrets.store import SecretStore, SecretStoreConfigError
@@ -57,6 +58,12 @@ def get_secret_store() -> SecretStore:
         return _secret_store()
     except SecretStoreConfigError as e:
         raise ApiError(ErrorCode.SERVICE_UNAVAILABLE, "Secret storage is not configured.") from e
+
+
+def get_object_store() -> ObjectStore:
+    """The configured evidence object store (G-ADR-028 §1). Not cached: cheap to build, and
+    tests change its directory through the environment."""
+    return object_store_from_settings(get_settings())
 
 
 def get_dispatcher(

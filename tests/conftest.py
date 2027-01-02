@@ -1,5 +1,6 @@
 import base64
 import os
+import tempfile
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -36,6 +37,12 @@ from gojeta.control_plane.organisations.service import OrgKind, insert_organisat
 os.environ.setdefault("GOJETA_API_KEY_PEPPER", "test-pepper-not-a-secret")
 os.environ.setdefault("GOJETA_OWNER_DB_PASSWORD", "owner-local-only")
 os.environ.setdefault("GOJETA_APP_DB_PASSWORD", "app-local-only")
+# Evidence objects go to a throwaway directory; the report key is a fixed test-only seed.
+os.environ.setdefault("GOJETA_OBJECT_STORE_PATH", tempfile.mkdtemp(prefix="gojeta-objects-"))
+os.environ.setdefault(
+    "GOJETA_REPORT_SIGNING_KEY",
+    base64.urlsafe_b64encode(b"report-signing-test-seed-32bytes").decode().rstrip("="),
+)
 
 # Throwaway, low-entropy KEK for tests only (exactly 32 bytes; never a real key).
 TEST_KEK = b"test-kek-not-a-secret-32-bytes!!"

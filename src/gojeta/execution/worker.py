@@ -70,6 +70,7 @@ from gojeta.connectors.base.contract import (
     LimitGuard,
 )
 from gojeta.connectors.registry import Registry
+from gojeta.execution.evidence import evidence_hook
 from gojeta.execution.test_runner import run_trials
 
 logger = logging.getLogger("gojeta.execution.worker")
@@ -633,7 +634,10 @@ class Worker:
             component_config=component_config if isinstance(component_config, dict) else {},
             stop_requested=stop_requested,
             guard=guard,
-            evidence=self._evidence_hook(envelope),
+            evidence=evidence_hook(
+                payload.get("evidence_mode"),
+                [] if ctx.credential is None else [ctx.credential.reveal()],
+            ),
         )
         body: dict[str, Any] = {
             "execution_id": payload["execution_id"],
@@ -644,9 +648,6 @@ class Worker:
         if loop.cancelled:
             return _Outcome("cancelled", "assessment_stopped", body)
         return _Outcome("completed", None, body)
-
-    def _evidence_hook(self, envelope: JobEnvelope) -> Any:
-        return None  # M7 adds redacted evidence capture
 
     async def _watch(self, envelope: JobEnvelope, cancel: CancelToken, reason: list[str]) -> None:
         while True:
