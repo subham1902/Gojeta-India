@@ -34,6 +34,7 @@ Baseline: [`../architecture/baseline-v1.0.md`](../architecture/baseline-v1.0.md)
 | [G-ADR-023](G-ADR-023.md) | Secret storage and key management (interim implementation) | Accepted for dev/CI by delegation; ratify before M9 |
 | [G-ADR-024](G-ADR-024.md) | Job queue (Redis Streams) and job-protocol placement in `gojeta.common.jobs` | Accepted |
 | [G-ADR-025](G-ADR-025.md) | Native Anthropic connector, manual live checks, metrics, web hosting | Accepted |
+| [G-ADR-026](G-ADR-026.md) | Device sensor: outbound data, exposure paths, agent permissions ([design](../architecture/device-sensor.md)) | Proposed: owner to accept and pick placement |
 
 New ADRs: copy the structure above (Status, Context, Decision, Alternatives, Impact/migration), take the next number, and add a row here.
 

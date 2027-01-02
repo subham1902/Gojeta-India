@@ -66,3 +66,4 @@ Update this file in every PR. Status values: `done`, `in progress`, `next`, `pla
 - Queue: resolved, Redis Streams ([G-ADR-024](../adr/G-ADR-024.md)).
 - G-ADR-022 build vs integrate test library (before M6).
 - Object storage (before M7); identity provider (before M8); hosting, region, residency and backups (before M9).
+- Device sensor ([G-ADR-026](../adr/G-ADR-026.md), proposed 2 Jan 2027): placement chosen (after M13, 2 Jan 2027); still to decide: accept or reject, Rust or Go. Not on the milestone table until accepted.
