@@ -28,7 +28,7 @@ Update this file in every PR. Status values: `done`, `in progress`, `next`, `pla
 - `GOJETA_REQUIRE_DB=1 pytest`: full run 1,518 passed, 7 failed, 13 skipped (Compose isolation tests). The 7 failures (one worker variable bound too late, and the OpenAPI snapshot) were fixed and those tests re-run: all pass.
 - Alembic: down to base and up again; head is 0013. `sync-library`: 21 cases, 6 profiles. `docs/api/openapi.json` regenerated.
 - Web: `gen:api`, `check:api`, `lint`, `typecheck`, `test`, `build` pass. gitleaks: no leaks.
-- Run locally against PostgreSQL 16 and Redis 7.0 without Docker.
+- Run locally against PostgreSQL 16 and Redis 7.0 without Docker. GitHub CI (api, web, images, compose-isolation, infrastructure, secrets) green at 6cbf228.
 
 ## Open issues (M5)
 - Carried into M6 by owner decision (1 Jan 2027): connector edits do not bump system versions, so M6 must pin each in-scope connector's `updated_at` (or a hash of its non-secret config) at approval; M6 adds `ON DELETE RESTRICT` FKs from executions and findings to components.
