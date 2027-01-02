@@ -50,7 +50,7 @@ class LocalObjectStore:
 
 class S3ObjectStore:  # pragma: no cover - exercised against MinIO in Compose, not in unit CI
     def __init__(self, bucket: str, *, endpoint_url: str | None, region: str) -> None:
-        import boto3  # type: ignore[import-untyped]
+        import boto3
 
         self.bucket = bucket
         self._s3 = boto3.client("s3", endpoint_url=endpoint_url, region_name=region)

@@ -2,3 +2,5 @@
 ebce4bd8e0e2c61903cad26c3a502cc2accce2ea:src/gojeta/control_plane/jobs/dispatcher.py:generic-api-key:219
 838c68ff25af9683d48d43f43edd9438e96f02bc:tests/security/test_job_protocol.py:generic-api-key:290
 c1b2c3d64d9d9615cf25f480631d91930cc9c1f0:tests/security/test_system_snapshot_secrets.py:generic-api-key:11
+# Synthetic AWS-shaped test string in the redaction tests (not a credential); later rewritten to be built at runtime.
+1945dad3b0afed69cd5724a149cd57e1dc081bfe:tests/unit/test_redaction.py:aws-access-token:29

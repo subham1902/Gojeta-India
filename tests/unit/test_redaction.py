@@ -26,7 +26,7 @@ def test_checksums() -> None:
         ("PAN ABCDE1234F on file", "pan"),
         (f"card {CARD_OK}", "card"),
         ("key sk-abcdefghijklmnop123", "secret"),
-        ("aws AKIAABCDEFGHIJKLMNOP", "secret"),
+        ("aws " + "AKIA" + "ABCDEFGHIJKLMNOP", "secret"),  # built at runtime: not a real key
         ("gh ghp_abcdefghijklmnopqrstuvwxyz0123", "secret"),
         ("tok eyJhbGciOi.eyJzdWIiOiIx.c2lnbmF0dXJl", "jwt"),
     ],

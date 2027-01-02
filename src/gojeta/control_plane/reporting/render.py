@@ -31,7 +31,7 @@ def render_html(content: ReportContent, *, report_id: str, version: int) -> str:
 
 
 def _refusing_fetcher() -> Any:
-    from weasyprint.urls import URLFetcher  # type: ignore[import-untyped]
+    from weasyprint.urls import URLFetcher
 
     class _Refuse(URLFetcher):  # type: ignore[misc]
         """Refuses every URL (http, file, data alike): reports are self-contained."""
@@ -46,7 +46,7 @@ def _refusing_fetcher() -> Any:
 
 
 def render_pdf(html: str) -> bytes:
-    from weasyprint import HTML  # type: ignore[import-untyped]
+    from weasyprint import HTML
 
     pdf = HTML(string=html, base_url=None, url_fetcher=_refusing_fetcher()).write_pdf()
     assert pdf is not None

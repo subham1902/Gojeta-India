@@ -54,6 +54,10 @@ strict = true
 mypy_path = "src"
 packages = ["gojeta"]
 
+[[tool.mypy.overrides]]
+module = ["boto3", "boto3.*", "weasyprint", "weasyprint.*"]
+ignore_missing_imports = true
+
 [tool.importlinter]
 root_package = "gojeta"
 
