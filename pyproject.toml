@@ -16,10 +16,11 @@ dependencies = [
   "cryptography>=43",
   "idna>=3.7",
   "prometheus-client>=0.20",
+  "pyyaml>=6.0",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.5", "mypy>=1.10", "import-linter>=2.1", "trustme>=1.1"]
+dev = ["pytest>=8", "ruff>=0.5", "mypy>=1.10", "import-linter>=2.1", "trustme>=1.1", "types-PyYAML>=6.0"]
 
 [build-system]
 requires = ["setuptools>=68"]
@@ -27,6 +28,9 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+gojeta = ["assurance/test_library/**/*.yaml", "assurance/test_library/*.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
