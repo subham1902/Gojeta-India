@@ -1,6 +1,6 @@
 # G-ADR-022: Build vs integrate the test library
 
-**Status:** Proposed. Must be decided before M6 starts.
+**Status:** Decided by [G-ADR-027](G-ADR-027.md) (hybrid: own canonical library; third-party corpora imported, not executed).
 
 ## Options
 1. **Own test library only** (YAML test cases + `gojeta.assurance.detectors`).

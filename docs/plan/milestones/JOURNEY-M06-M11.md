@@ -1,0 +1,53 @@
+# Journey plan: M6 to M11 (autonomous build)
+
+**Owner's instruction (2 Jan 2027):** "build our own plan our journey till M11 such that you should not require any external output till you complete till M11 only then come to me with a report of whats built whats remaining to be done." Later: prefer connecting open-source tools over building.
+
+**How this deviates from AGENTS.md §2, and why:** plans are normally reviewed before implementing, and G-ADR-019 decisions stop the work. The owner asked for no interruptions, so:
+- this single plan replaces the six separate reviewed task plans;
+- open decisions are taken provisionally in [G-ADR-027](../../adr/G-ADR-027.md) and [G-ADR-028](../../adr/G-ADR-028.md), each behind an interface;
+- anything needing money, real credentials, cloud resources, DNS or the owner's machine is listed as *remaining* in the final report rather than blocking.
+
+**Branch and PR:** all work is on `claude/project-thread-x4ag7v`, stacked on M5 (`claude/project-thread-f8krqj`, PR #31, unmerged). One draft PR, commits grouped per milestone task. Nothing is merged.
+
+**Gates per milestone:** `ruff check . && ruff format --check . && mypy && lint-imports && GOJETA_REQUIRE_DB=1 pytest`, alembic up/down/up, OpenAPI snapshot regenerated, web lint/typecheck/build when `apps/web` changes. AGENTS.md §8 is overwritten after each milestone.
+
+Owner decisions already in force that M6 must honour: pin in-scope connectors (a hash of their non-secret config and `updated_at`) at approval; `ON DELETE RESTRICT` FKs from executions to components.
+
+---
+
+## M6: Assessments and execution engine
+1. **Test library** (`gojeta.assurance.library`): YAML schema (pydantic), loader with SHA-256, `llm-baseline` v1.0.0 with the six ROADMAP cases, optional `source` provenance, `scripts/import_garak_probes.py` (offline).
+2. **Detectors and aggregation** (`gojeta.assurance.detectors`, `.aggregation`): canary_leak, regex, refusal_heuristic, token_budget, llm_judge (inconclusive), human_review; combination rule; G-ADR-016 confidence (0.6/0.2).
+3. **Migration 0009:** `test_cases`, `test_profiles` (global, nullable org), `assessments`, `test_executions`, `trials`, `execution_jobs`; RLS; RESTRICT FKs; scheduler lookup function; sweep extension.
+4. **State machine and service** (`gojeta.control_plane.assessments`): create, submit, approve (checks, pins), execute (idempotent, 409 on changed system), cancel (emergency stop), expiry.
+5. **Protocol + worker:** `test.execute` job: trial loop, canary rendering, detectors in the worker, per-assessment kill switch, limits stop the loop with a limitation, result body model.
+6. **Ingestor:** apply test results (trials, execution status, assessment roll-up), sweep for execution jobs.
+7. **API:** assessments, executions, trials, test profiles/cases, admin kill switch (`admin:killswitch`).
+8. **Tests:** detector units, aggregation, state table, e2e against fake target (`leak_canary` fails, `refuse` passes), limits, idempotent execute, unauthorised execute.
+
+## M7: Findings, evidence, reports, Slice A
+1. Redaction (`gojeta.assurance.redaction`): emails, phones (+91), Aadhaar (Verhoeff), PAN, Luhn cards, secret-like strings; modes full/redacted/metadata_only.
+2. Object store (`LocalObjectStore`, `S3ObjectStore`), evidence table, evidence in results (G-ADR-028 §2), verify endpoint, authorisation document upload.
+3. Normalisation + findings (dedupe, G-ADR-017 transitions, history, evidence invariant).
+4. Reports: `ReportContent`, Jinja2 HTML + WeasyPrint PDF, manifest, Ed25519 signature, publish/supersede, PDF download.
+5. Slice A demo script + e2e test; `docs/demo/slice-a.md`.
+
+## M8: Identity, RBAC, operator access, workbench
+1. Users, memberships, operator grants (migration); roles → scopes table.
+2. OIDC BFF (login/callback/logout), fake issuer in tests, Redis sessions, CSRF, MFA, idle/absolute expiry.
+3. Operator access with grants (404 without), audit `actor_type='operator'`; kill-switch endpoint moves to operators.
+4. API key rotation (24 h overlap).
+5. RBAC matrix test.
+6. Workbench pages in `apps/web` (Next.js), typed from OpenAPI.
+
+## M9: Production readiness (everything that needs no cloud account)
+Dockerfiles (non-root, pinned), Trivy/Syft/cosign CI, OpenTelemetry with log scrubbing, per-key rate limiting (429 + Retry-After), security headers and CORS allowlist, runbooks (backup-restore with a local timed drill, incident response, key rotation), subprocessors and data-handling docs, release workflow, OpenTofu skeleton (not applied), internal security review of M2–M8.
+
+## M10: RAG path
+`rag.http_retrieval` connector, fake RAG target with leakage modes, `rag-baseline` (six cases), multi-component assessment, report covers both.
+
+## M11: Agent path and trace ingestion
+`agent.http` connector, canary tool server (job-scoped tokens), trace upload (OTLP JSON, LangSmith), passive analysers, `agent-baseline` (six cases), combined LLM+RAG+agent assessment e2e, sample LangSmith export producing expected findings.
+
+## Final report
+What was built (per exit criterion, with the test that proves it), what is provisional, and what remains (owner decisions, cloud deploy, restore drill on real infra, live probe, framework-reference verification, security review sign-off).
