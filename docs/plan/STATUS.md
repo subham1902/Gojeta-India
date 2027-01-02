@@ -13,7 +13,7 @@ Update this file in every PR. Status values: `done`, `in progress`, `next`, `pla
 | M6 | Assessments and execution engine | **implemented in PR #32** (G-ADR-022 decided by G-ADR-027) | [JOURNEY-M06-M11.md](milestones/JOURNEY-M06-M11.md) | [#32](https://github.com/subham1902/Gojeta-India/pull/32) |
 | M7 | Findings, evidence, reports: Slice A | **implemented in PR #32** (object storage provisional, G-ADR-028) | [JOURNEY-M06-M11.md](milestones/JOURNEY-M06-M11.md) | [#32](https://github.com/subham1902/Gojeta-India/pull/32) |
 | M8 | Identity, RBAC, operator access, workbench | **implemented in PR #32** (OIDC identity provider provisional, G-ADR-028 §3) | [JOURNEY-M06-M11.md](milestones/JOURNEY-M06-M11.md) | [#32](https://github.com/subham1902/Gojeta-India/pull/32) |
-| M9 | Production readiness / engagement gate | planned (needs hosting, residency and backup decisions) | to be written | |
+| M9 | Production readiness / engagement gate | **implemented in PR #32 except the cloud parts** (staging, cloud restore drill, first signed release need the owner's cloud account; hosting proposal G-ADR-028 §4) | [JOURNEY-M06-M11.md](milestones/JOURNEY-M06-M11.md) | [#32](https://github.com/subham1902/Gojeta-India/pull/32) |
 | M10 | RAG path | planned | to be written | |
 | M11 | Agent path and trace ingestion | planned | to be written | |
 | M12 | Mapping, rubric, remediation, retest: v0.1 | planned | to be written | |

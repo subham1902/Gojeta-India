@@ -6,6 +6,7 @@
 - Evidence, report manifests and PDFs go through an `ObjectStore` protocol (`put`, `get`, `head`, `presign_get`).
 - Implementations: `S3ObjectStore` (boto3; MinIO in Compose, a managed S3 in production) and `LocalObjectStore` (filesystem, dev and CI only; refuses to start when `GOJETA_ENV=production`).
 - Object Lock: MinIO bucket `gojeta-evidence` created with object lock, GOVERNANCE 30 days in dev (ROADMAP M7). COMPLIANCE mode and retention periods: M9 decision, still open.
+- **Amended in M9:** the local S3-compatible store is SeaweedFS (Apache-2.0, Compose profile `storage`), not MinIO: MinIO's community edition went into maintenance mode in late 2025 and is AGPL. Object Lock is configured in the production bucket (OpenTofu skeleton: GOVERNANCE in staging, COMPLIANCE in production, default 365 days); it is not exercised locally. Retention periods are proposed in `docs/security/data-handling.md`, owner to ratify.
 - Integrity never depends on the store: every object's SHA-256 is recorded in Postgres and re-verified on read (`POST /v1/evidence/{id}/verify`).
 
 ## 2. Evidence transport (deviation from ROADMAP M7)

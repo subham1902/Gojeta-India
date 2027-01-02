@@ -117,3 +117,12 @@ def test_unauthenticated_sign_in_is_limited_per_ip(
         r.delete(key)
     codes = [c.get("/v1/auth/login").status_code for _ in range(3)]
     assert codes[-1] == 429 and 429 not in codes[:2]
+
+
+def test_interactive_docs_are_off_in_live(
+    settings_for_db: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert _client(monkeypatch, GOJETA_ENV="dev").get("/v1/docs").status_code == 200
+    live = _client(monkeypatch, GOJETA_ENV="live")
+    assert live.get("/v1/docs").status_code == 404
+    assert live.get("/v1/openapi.json").status_code == 404

@@ -591,6 +591,7 @@ params: {temperature: 0.7, max_tokens: 256}
 ---
 
 ### M9: Production readiness and engagement gate
+**Status (2 Jan 2027):** implemented in PR #32 except what needs a cloud account; see `docs/plan/milestones/JOURNEY-M06-M11.md` ("M9 outcome"). The engagement gate is **not** passed: staging, the cloud restore drill and an independent security review are still owed.
 **Goal:** safe to accept the first real client's data. No real customer data may be processed before this gate is passed.
 
 **Decisions** (ADRs): hosting cloud and region (consider an India region for DPDP-sensitive clients), managed Postgres with point-in-time recovery, KMS-backed `SecretStore`, object storage with Object Lock in COMPLIANCE mode, retention periods per data class, RPO (proposal ≤ 15 min) and RTO (proposal ≤ 4 h), subprocessor inventory, incident notification timelines (the 6-hour figure is an internal target, not a statutory deadline).

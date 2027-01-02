@@ -71,6 +71,14 @@ Deviations, decided during M8:
 ## M9: Production readiness (everything that needs no cloud account)
 Dockerfiles (non-root, pinned), Trivy/Syft/cosign CI, OpenTelemetry with log scrubbing, per-key rate limiting (429 + Retry-After), security headers and CORS allowlist, runbooks (backup-restore with a local timed drill, incident response, key rotation), subprocessors and data-handling docs, release workflow, OpenTofu skeleton (not applied), internal security review of M2–M8.
 
+**M9 outcome (2 Jan 2027): implemented, except what needs a cloud account.** Exit proof: `tests/security/test_http_hardening.py` (security headers, HSTS with secure cookies, CORS allowlist only, 413 by length and while streaming, document route limit, 429 with `Retry-After` per principal, per-IP sign-in limit, docs off in live), `tests/unit/test_observability.py` (scrubbing of messages, arguments, extras, exceptions and span attributes), `tests/end_to_end/test_slice_a.py::test_restore_drill_after_slice_a` (dump, restore, row counts, evidence re-hash: PASS, recorded in `docs/operations/backup-restore.md`), `tests/end_to_end/test_m7_reports.py::test_reports_signed_before_a_key_rotation_still_verify`, `tofu validate` of `infrastructure/deployment/`, and the internal review `docs/security/review-m2-m8.md` (no open critical findings).
+Deviations and gaps, decided during M9:
+- SeaweedFS replaces MinIO for the local S3 store (G-ADR-028 §1 amended); Object Lock lives in the production bucket definition only.
+- Image scanning and SBOMs use the Trivy and Syft images pinned by digest instead of their GitHub Actions (the Trivy action tags were hijacked in March 2026). All actions are now pinned to commit SHAs.
+- The web image bakes the API address into the rewrite table at build time (Next.js standalone), so it is built per environment.
+- Logs are JSON from every process, configured at server start (not on import). OpenTelemetry is an optional extra; spans export only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set. Metrics stay on Prometheus (M4).
+- Not done, because they need the owner's cloud account: staging deployment, Slice A on staging, the production restore drill within the RTO, a real release run (signing, GHCR push). Automatic retention and deletion jobs are also not built.
+
 ## M10: RAG path
 `rag.http_retrieval` connector, fake RAG target with leakage modes, `rag-baseline` (six cases), multi-component assessment, report covers both.
 

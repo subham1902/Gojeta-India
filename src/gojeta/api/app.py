@@ -1,3 +1,5 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 import redis
@@ -8,9 +10,9 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from gojeta.api.envelope import (
     RequestIdMiddleware,
-    current_request_id,
     envelope,
     register_error_handlers,
+    request_id_var,
 )
 from gojeta.api.hardening import BodyLimitMiddleware, SecurityHeadersMiddleware
 from gojeta.api.routes.ai_systems import router as ai_systems_router
@@ -58,13 +60,25 @@ def ready(response: Response) -> dict[str, Any]:
     return envelope({"status": "ok" if ok else "degraded", "checks": checks})
 
 
+@asynccontextmanager
+async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    # Logging is configured when the server starts, not on import, so importing the app
+    # (tests, tooling) never replaces the process's log handlers.
+    if get_settings().log_json:
+        configure_logging("api", context=lambda: {"request_id": request_id_var.get(None)})
+    yield
+
+
 def create_app() -> FastAPI:
-    application = FastAPI(
-        title="Gojeta API", version="0.0.1", docs_url="/v1/docs", openapi_url="/v1/openapi.json"
-    )
     settings = get_settings()
-    if settings.log_json:
-        configure_logging("api", context=lambda: {"request_id": current_request_id() or None})
+    is_live = settings.env == "live"  # no interactive docs in production; the spec is in docs/api
+    application = FastAPI(
+        title="Gojeta API",
+        version="0.0.1",
+        docs_url=None if is_live else "/v1/docs",
+        openapi_url=None if is_live else "/v1/openapi.json",
+        lifespan=_lifespan,
+    )
     if configure_tracing("api"):
         instrument_fastapi(application)
     # Added inner to outer: security headers wrap everything, including CORS and error replies.

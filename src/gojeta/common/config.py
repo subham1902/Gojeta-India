@@ -64,6 +64,12 @@ class Settings(BaseSettings):
     report_signing_key_id: str = Field(
         default="report-dev-1", validation_alias="GOJETA_REPORT_SIGNING_KEY_ID"
     )
+    # Public keys of rotated-out report signing keys, "kid1=base64url,kid2=base64url" (the same
+    # format as GOJETA_JOB_VERIFY_KEYS), so reports
+    # signed before a rotation still verify (docs/operations/key-rotation.md).
+    report_verify_keys: str | None = Field(
+        default=None, validation_alias="GOJETA_REPORT_VERIFY_KEYS"
+    )
     # Identity (G-ADR-028 §3): any OIDC issuer; Keycloak is the reference deployment.
     oidc_issuer: str | None = Field(default=None, validation_alias="GOJETA_OIDC_ISSUER")
     oidc_client_id: str | None = Field(default=None, validation_alias="GOJETA_OIDC_CLIENT_ID")

@@ -289,6 +289,19 @@ def _signing() -> tuple[Any, str]:
     )
 
 
+def _verify_keys() -> dict[str, str]:
+    """Key id → public key: the current signing key plus any listed rotated-out keys."""
+    keys: dict[str, str] = {}
+    listed = get_settings().report_verify_keys or ""
+    for entry in listed.split(","):
+        kid, sep, pub = entry.strip().partition("=")
+        if sep and kid and pub:
+            keys[kid] = pub
+    key, kid = _signing()
+    keys[kid] = public_key_b64(key)  # the current key always wins for its own id
+    return keys
+
+
 def signing_public_key() -> dict[str, str]:
     key, kid = _signing()
     return {"key_id": kid, "algorithm": "Ed25519", "public_key": public_key_b64(key)}
@@ -382,11 +395,9 @@ def verify_report(
     row = _load(conn, ctx, rid)
     if row.manifest is None or row.signature is None:
         raise ApiError(ErrorCode.CONFLICT, "The report has not been published.")
-    key, kid = _signing()
     manifest: dict[str, Any] = row.manifest
-    sig_ok = row.signing_key_id == kid and verify_manifest(
-        manifest, row.signature, public_key_b64(key)
-    )
+    public = _verify_keys().get(row.signing_key_id or "")
+    sig_ok = public is not None and verify_manifest(manifest, row.signature, public)
 
     def stored(eid: str) -> tuple[str, bytes | None]:
         r = conn.execute(

@@ -17,10 +17,17 @@ env:
   COSIGN: ghcr.io/sigstore/cosign/cosign:v2.6.1@sha256:68839b7f13dac5a6744a5d8818e984dd39183374e37855c19e14d623d9bc9037
 
 jobs:
+  gates:
+    # Every PR gate: lint, types, module boundaries, unit/integration/contract/security/tenant
+    # tests, migrations both ways, OpenAPI drift, web checks, image scan, secret scan, IaC.
+    uses: ./.github/workflows/ci.yml
+    permissions: {contents: read}
+
   release:
+    needs: gates
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - name: Image names
         run: |
           owner=$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')

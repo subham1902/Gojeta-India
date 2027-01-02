@@ -153,3 +153,43 @@ def test_reports_are_tenant_scoped(aworld: tuple[World, str], mint_org: Any) -> 
         headers={**auth(other.key), "Idempotency-Key": "x"},
     )  # fmt: skip
     assert r.status_code == 404
+
+
+@pytest.mark.parametrize("fake_openai_app", ["leak_canary"], indirect=True)
+def test_reports_signed_before_a_key_rotation_still_verify(
+    aworld: tuple[World, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """M9 key-rotation runbook: old public keys stay listed in GOJETA_REPORT_VERIFY_KEYS."""
+    import base64
+
+    from gojeta.common.config import get_settings
+
+    w, approver = aworld
+    pid, aid = _assessed(w, approver)
+    _confirm_all(w, aid)
+    rep = _report(w, pid, aid)
+    w.api.post(f"/v1/reports/{rep['id']}/publish", headers=_h(w))
+    old = w.api.get("/v1/report-signing-key", headers=auth(w.org.key)).json()["data"]
+    old_kid, old_pub = old["key_id"], old["public_key"]
+    new_seed = base64.urlsafe_b64encode(b"\x07" * 32).decode().rstrip("=")
+    monkeypatch.setenv("GOJETA_REPORT_SIGNING_KEY", new_seed)
+    monkeypatch.setenv("GOJETA_REPORT_SIGNING_KEY_ID", "report-2")
+    get_settings.cache_clear()
+    v = w.api.post(f"/v1/reports/{rep['id']}/verify", headers=_h(w)).json()["data"]
+    assert v["signature_valid"] is False  # the old key is no longer known
+    monkeypatch.setenv("GOJETA_REPORT_VERIFY_KEYS", f"{old_kid}={old_pub}")
+    get_settings.cache_clear()
+    v = w.api.post(f"/v1/reports/{rep['id']}/verify", headers=_h(w)).json()["data"]
+    assert v["signature_valid"] is True and v["valid"] is True
+    # a forged entry under the old id does not verify
+    other = w.api.get("/v1/report-signing-key", headers=auth(w.org.key)).json()["data"][
+        "public_key"
+    ]
+    monkeypatch.setenv("GOJETA_REPORT_VERIFY_KEYS", f"{old_kid}={other}")
+    get_settings.cache_clear()
+    assert (
+        w.api.post(f"/v1/reports/{rep['id']}/verify", headers=_h(w)).json()["data"][
+            "signature_valid"
+        ]
+        is False
+    )
