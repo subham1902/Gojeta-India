@@ -81,10 +81,16 @@ The fake targets are Starlette apps, `tests/fixtures/targets/fake_openai.py` and
 Interactive docs: `/v1/docs` (schema at `/v1/openapi.json`; committed snapshot in `docs/api/openapi.json`).
 - Success: `{"data": ..., "meta": {"request_id": "req_...", "api_version": "v1"}}`. Errors: `{"error": {"code", "message", "details"}, "meta": {"request_id"}}`.
 - Auth: `Authorization: Bearer gjk_...`. Cross-tenant access returns 404 `NOT_FOUND`.
-- `POST /v1/projects` and `POST /v1/api-keys` require an `Idempotency-Key` header (1-128 chars, kept 24 h). Same body replays the response with `Idempotent-Replayed: true`; a different body gives 409 `IDEMPOTENCY_KEY_REUSED`; a request still in flight gives 409 `CONFLICT`. Replaying an API-key creation returns `api_key: null` because the key is shown once.
+- `POST /v1/projects`, `POST /v1/api-keys`, `POST /v1/ai-systems` and `POST /v1/ai-systems/{id}/components` require an `Idempotency-Key` header (1-128 chars, kept 24 h). Same body replays the response with `Idempotent-Replayed: true`; a different body gives 409 `IDEMPOTENCY_KEY_REUSED`; a request still in flight gives 409 `CONFLICT`. Replaying an API-key creation returns `api_key: null` because the key is shown once.
 - Lists use cursor pagination: `limit` (default 50, max 200) and `cursor`.
 - Clean up expired idempotency rows with `python -m gojeta.cli purge-idempotency`.
 - After changing the API, regenerate the snapshot with `python -m gojeta.cli export-openapi` (needs no database); a contract test fails on drift.
+
+## AI system registry (M5)
+An AI system (`/v1/ai-systems`, scopes `systems:read` / `systems:write`) belongs to a project and holds components: `llm`, `retriever`, `vector_store`, `agent`, `tool`, `data_source`. A `tool` needs an `agent` parent; trees are at most 5 deep and 50 components. A component may link a connector of a fitting family in the same project, by `connector_id` only.
+- Every change writes a numbered, immutable snapshot (`GET /v1/ai-systems/{id}/versions[/{n}]`) and an audit event in the same transaction. A PATCH that changes nothing writes nothing.
+- Systems are retired with `PATCH {"status": "retired"}`, never deleted; components can be deleted once they have no children.
+- Component `config` must not hold credentials: keys such as `api_key` or `*_token` are rejected with 422. Credentials belong on a connector.
 
 ## Checks (CI runs all of these)
 ```bash

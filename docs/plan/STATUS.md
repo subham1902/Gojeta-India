@@ -9,7 +9,7 @@ Update this file in every PR. Status values: `done`, `in progress`, `next`, `pla
 | M2 | Tenancy kernel | done | [M02-tenancy-kernel.md](milestones/M02-tenancy-kernel.md) | #1, #2 |
 | M3 | Connector contract, secrets, safe egress, LLM connector | **done** (secret-storage decision recorded in [G-ADR-023](../adr/G-ADR-023.md)) | [M03-connectors-secrets-egress.md](milestones/M03-connectors-secrets-egress.md) | [#8](https://github.com/subham1902/Gojeta-India/pull/8) (plan), [#9](https://github.com/subham1902/Gojeta-India/pull/9) (implementation) |
 | M4 | Execution skeleton, authorisations, connector lifecycle | **done** (merged 1 Jan 2027 on the owner's go-ahead; one exit item still open: the keyless live Anthropic probe needs one run from a host with direct egress). Queue decided: [G-ADR-024](../adr/G-ADR-024.md) | [M04-execution-skeleton.md](milestones/M04-execution-skeleton.md) | [#10](https://github.com/subham1902/Gojeta-India/pull/10), #25, #26, #27 |
-| M5 | Unified AI system registry | **next** | to be written | |
+| M5 | Unified AI system registry | **in review** (all five tasks done; CI green; waiting on the owner's review) | [M05-ai-system-registry.md](milestones/M05-ai-system-registry.md) | [#29](https://github.com/subham1902/Gojeta-India/pull/29) (plan, task 1), [#31](https://github.com/subham1902/Gojeta-India/pull/31) (implementation; supersedes #29) |
 | M6 | Assessments and execution engine | planned (needs G-ADR-022 decided) | to be written | |
 | M7 | Findings, evidence, reports: Slice A | planned (needs object-storage decision) | to be written | |
 | M8 | Identity, RBAC, operator access, workbench | planned (needs identity-provider decision) | to be written | |
@@ -22,11 +22,17 @@ Update this file in every PR. Status values: `done`, `in progress`, `next`, `pla
 | M15 | Continuous assurance | planned | to be written | |
 | M16 | Enterprise expansion | planned | to be written | |
 
-## Last verified state (1 Jan 2027, M4 final-review fixes, branch `claude/m04-final-fixes` at e7cee98, based on `claude/m04-execution-skeleton` db4e5eb)
-- `ruff check .`: pass; `ruff format --check .`: 186 files formatted. `mypy` (strict): no issues in 72 source files. `lint-imports`: 5 contracts kept, 0 broken. `GOJETA_REQUIRE_DB=1 pytest`: 1045 passed, 13 skipped (the Compose isolation tests, which need `GOJETA_COMPOSE_TEST=1`), 1 warning.
-- Compose isolation (`GOJETA_COMPOSE_TEST=1 pytest -m compose tests/security/test_compose_isolation.py`), against a live local stack (Redis 7.4, image rebuilt at this commit, `observability` profile): 13 passed. Prometheus reported all four targets (api, worker, ingestor, scheduler) up. A marker written as `admin` survived `docker compose restart redis` (AOF on the `redisdata` volume).
-- Alembic: head is 0007; no migration in this wave.
-- No API change, so `docs/api/openapi.json` is unchanged (the snapshot test passes). Web (`apps/web`) untouched in this wave; lint, typecheck and build not re-run.
+## Last verified state (2 Jan 2027, M5 complete, branch `claude/project-thread-f8krqj`, PR #31)
+- `ruff check .`: pass; `ruff format --check .`: 205 files formatted. `mypy` (strict): no issues in 79 source files. `lint-imports`: 5 contracts kept, 0 broken. `GOJETA_REQUIRE_DB=1 pytest`: 1202 passed, 13 skipped (the Compose isolation tests, which need `GOJETA_COMPOSE_TEST=1`), 1 warning.
+- Alembic: up, down to base and up again; head is 0008.
+- `docs/api/openapi.json` regenerated (10 new registry operations); the snapshot test passes.
+- Web (`apps/web`) untouched; `pnpm --filter web lint`, `typecheck` and `build` pass.
+- Run locally against PostgreSQL 16 and Redis without Docker (the cloud sandbox has no Docker daemon); Compose isolation tests not re-run (no infrastructure change).
+
+## Open issues (M5)
+- Carried into M6 by owner decision (1 Jan 2027): connector edits do not bump system versions, so M6 must pin each in-scope connector's `updated_at` (or a hash of its non-secret config) at approval; M6 adds `ON DELETE RESTRICT` FKs from executions and findings to components.
+- Only `llm` connector types exist, so RAG and agent components cannot link a connector until M10/M11.
+- `execution_location = "runner"` is rejected at the API until M13 (D9).
 
 ## Open issues (M4, so far)
 - The worker, ingestor and scheduler metrics endpoints have no authentication; they are reachable only on the internal `queue` network. Revisit with the M9 hosting decision.
