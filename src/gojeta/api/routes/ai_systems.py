@@ -1,6 +1,6 @@
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Path, Query
+from fastapi import APIRouter, Depends, Path, Query, Response
 from fastapi import status as http_status
 from pydantic import BaseModel
 
@@ -14,6 +14,9 @@ from gojeta.control_plane.systems.models import (
     AiSystemCreate,
     AiSystemOut,
     AiSystemUpdate,
+    ComponentCreate,
+    ComponentOut,
+    ComponentUpdate,
     ConfigVersionOut,
     ConfigVersionSummary,
     SystemStatus,
@@ -91,3 +94,46 @@ def get_ai_system_version(
     conn: Tx,
 ) -> dict[str, Any]:
     return envelope(_dump(versions.get_version(conn, ctx, system_id, version)))
+
+
+# ---------------------------------------------------------------- components
+
+
+@router.get("/{system_id}/components", response_model=ListEnvelope[ComponentOut])
+def list_components(
+    system_id: str, ctx: Reader, conn: Tx, page: Annotated[PageParams, Query()]
+) -> dict[str, Any]:
+    result = service.list_components(conn, ctx, system_id, limit=page.limit, cursor=page.cursor)
+    return _list(result.items, result.next_cursor)
+
+
+@router.post(
+    "/{system_id}/components",
+    status_code=http_status.HTTP_201_CREATED,
+    response_model=Envelope[ComponentOut],
+)
+def create_component(
+    system_id: str, body: ComponentCreate, ctx: Writer, claimed: Idem, conn: Tx
+) -> Any:
+    def handler() -> tuple[int, dict[str, Any]]:
+        out = service.create_component(conn, ctx, system_id, body)
+        return http_status.HTTP_201_CREATED, envelope(_dump(out))
+
+    return run_once(conn, claimed, handler)
+
+
+@router.patch("/{system_id}/components/{component_id}", response_model=Envelope[ComponentOut])
+def update_component(
+    system_id: str, component_id: str, body: ComponentUpdate, ctx: Writer, conn: Tx
+) -> dict[str, Any]:
+    return envelope(_dump(service.update_component(conn, ctx, system_id, component_id, body)))
+
+
+@router.delete(
+    "/{system_id}/components/{component_id}",
+    status_code=http_status.HTTP_204_NO_CONTENT,
+    response_class=Response,
+)
+def delete_component(system_id: str, component_id: str, ctx: Writer, conn: Tx) -> Response:
+    service.delete_component(conn, ctx, system_id, component_id)
+    return Response(status_code=http_status.HTTP_204_NO_CONTENT)

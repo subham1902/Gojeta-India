@@ -275,3 +275,18 @@ def redis_client() -> Iterator[redis.Redis]:
     finally:
         client.flushdb()
         client.close()
+
+
+@pytest.fixture
+def api_sys(api: TestClient, redis_client: redis.Redis, kek: bytes) -> Iterator[TestClient]:
+    """`api` with a local secret store and test Redis, for M5 tests that create connectors
+    (A11: the same overrides as the connectors cross-tenant test)."""
+    from gojeta.api.deps import get_redis, get_secret_store
+    from gojeta.control_plane.secrets.local import LocalEncryptedSecretStore
+
+    store = LocalEncryptedSecretStore({1: kek}, 1)
+    overrides = api.app.dependency_overrides  # type: ignore[attr-defined]
+    overrides[get_redis] = lambda: redis_client
+    overrides[get_secret_store] = lambda: store
+    yield api
+    overrides.clear()
