@@ -200,7 +200,7 @@ The owner accepted all three recommendations below. They are binding for M5 (and
     - `system_components` keeps full DML (D7: hard delete)
   - Downgrade: drop the trigger, then `ai_systems_current_version_fk`, then the tables in the order versions, components, systems.
 
-- [ ] **Step 1: Write the failing tests** in `tests/integration/test_system_registry_schema.py`. Run the SQL as `gojeta_app` via `tenant_transaction(org, engine=…)`; use the `owner_sql` helper only for setup.
+- [x] **Step 1: Write the failing tests** in `tests/integration/test_system_registry_schema.py`. Run the SQL as `gojeta_app` via `tenant_transaction(org, engine=…)`; use the `owner_sql` helper only for setup.
 
 ```python
 def test_app_role_cannot_update_or_delete_config_versions(...):
@@ -218,10 +218,10 @@ def test_delete_parent_with_children_is_restricted(...): # DELETE agent row with
 ```
 
   Also extend `test_rls_enabled_and_forced_on_every_tenant_table` with the three names.
-- [ ] **Step 2: Run** `pytest tests/integration/test_system_registry_schema.py tests/tenant_isolation/test_rls_coverage.py -v`. Expected: FAIL (tables missing).
-- [ ] **Step 3: Implement** the migration (revision `"0008"`, down_revision `"0007"`), following 0006's helpers `_org()` and `_ts()`.
-- [ ] **Step 4: Run** the same tests, plus `alembic upgrade head && alembic downgrade base && alembic upgrade head`. Expected: PASS, head `0008`.
-- [ ] **Step 5: Commit** `M5.1: migration 0008 ai system registry`
+- [x] **Step 2: Run** `pytest tests/integration/test_system_registry_schema.py tests/tenant_isolation/test_rls_coverage.py -v`. Expected: FAIL (tables missing).
+- [x] **Step 3: Implement** the migration (revision `"0008"`, down_revision `"0007"`), following 0006's helpers `_org()` and `_ts()`.
+- [x] **Step 4: Run** the same tests, plus `alembic upgrade head && alembic downgrade base && alembic upgrade head`. Expected: PASS, head `0008`.
+- [x] **Step 5: Commit** `M5.1: migration 0008 ai system registry`
 
 ---
 
@@ -259,7 +259,7 @@ def test_delete_parent_with_children_is_restricted(...): # DELETE agent row with
   - All inputs use `extra="forbid"`, the length limits from Global Constraints, and NUL checks on strings (the projects `_clean_name` pattern).
 - **`snapshot.py`:** `SNAPSHOT_SCHEMA = 1`; `SYSTEM_KEYS` and `COMPONENT_KEYS` (tuples, the D3 lists); `build_snapshot(system: AiSystemOut, components: Sequence[ComponentOut]) -> dict[str, Any]`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/unit/test_system_rules.py
@@ -280,10 +280,10 @@ def test_snapshot_is_order_independent_and_excludes_timestamps():
     # same components in different order -> equal; differing updated_at -> equal; schema == 1
 ```
 
-- [ ] **Step 2: Run** `pytest tests/unit/test_system_rules.py tests/unit/test_system_snapshot.py -v`. Expected: FAIL (module missing).
-- [ ] **Step 3: Implement** `rules.py`, `models.py` and `snapshot.py` with the signatures above.
-- [ ] **Step 4: Run** the same tests, plus `mypy` and `lint-imports`. Expected: PASS.
-- [ ] **Step 5: Commit** `M5.2: registry rules and snapshot builder`
+- [x] **Step 2: Run** `pytest tests/unit/test_system_rules.py tests/unit/test_system_snapshot.py -v`. Expected: FAIL (module missing).
+- [x] **Step 3: Implement** `rules.py`, `models.py` and `snapshot.py` with the signatures above.
+- [x] **Step 4: Run** the same tests, plus `mypy` and `lint-imports`. Expected: PASS.
+- [x] **Step 5: Commit** `M5.2: registry rules and snapshot builder`
 
 ---
 
@@ -326,7 +326,7 @@ def test_snapshot_is_order_independent_and_excludes_timestamps():
   - `GET /{system_id}/versions/{version}` (`version: int = Path(ge=1)`)
   - Dependency order as enforced by `tests/unit/test_route_dependencies.py`: scope, then `Idem`, then `Tx`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/integration/test_ai_systems_api.py
@@ -356,10 +356,10 @@ def test_cross_tenant_system_is_404(api, mint_org):
     # GET /v1/ai-systems (and ?project_id=<b project>) as A -> []
     # B's system unchanged (version 1, one audit row)
 ```
-- [ ] **Step 2: Run** `pytest tests/integration/test_ai_systems_api.py tests/tenant_isolation/test_ai_systems_cross_tenant.py -v`. Expected: FAIL (404 route missing).
-- [ ] **Step 3: Implement** `versions.py`, the system functions in `service.py`, the routes, and the router and conftest changes.
-- [ ] **Step 4: Run** the new tests, `tests/unit/test_route_dependencies.py` and `tests/tenant_isolation`. Expected: PASS.
-- [ ] **Step 5: Commit** `M5.3: ai systems, versioning and version endpoints`
+- [x] **Step 2: Run** `pytest tests/integration/test_ai_systems_api.py tests/tenant_isolation/test_ai_systems_cross_tenant.py -v`. Expected: FAIL (404 route missing).
+- [x] **Step 3: Implement** `versions.py`, the system functions in `service.py`, the routes, and the router and conftest changes.
+- [x] **Step 4: Run** the new tests, `tests/unit/test_route_dependencies.py` and `tests/tenant_isolation`. Expected: PASS.
+- [x] **Step 5: Commit** `M5.3: ai systems, versioning and version endpoints`
 
 ---
 
@@ -396,7 +396,7 @@ def test_cross_tenant_system_is_404(api, mint_org):
   - `PATCH /{system_id}/components/{component_id}` → 200
   - `DELETE /{system_id}/components/{component_id}` → 204, no body
 
-- [ ] **Step 1: Write the failing tests** (`tests/integration/test_system_components_api.py`; an active `llm.openai_compatible` connector is not needed, a `draft` one is usable)
+- [x] **Step 1: Write the failing tests** (`tests/integration/test_system_components_api.py`; an active `llm.openai_compatible` connector is not needed, a `draft` one is usable)
 
 ```python
 def test_component_crud_bumps_version_and_audits(api, mint_org):
@@ -434,10 +434,10 @@ def test_cross_tenant_component_routes_are_404(api, mint_org):
     # A using its own sid with B's component id in the path -> 404; B's component and version unchanged
 ```
 
-- [ ] **Step 2: Run** `pytest tests/integration/test_system_components_api.py tests/tenant_isolation/test_ai_systems_cross_tenant.py -v`. Expected: FAIL.
-- [ ] **Step 3: Implement** the component functions and routes.
-- [ ] **Step 4: Run** the new tests, `tests/tenant_isolation` and `tests/unit`. Expected: PASS.
-- [ ] **Step 5: Commit** `M5.4: system components with versioned changes`
+- [x] **Step 2: Run** `pytest tests/integration/test_system_components_api.py tests/tenant_isolation/test_ai_systems_cross_tenant.py -v`. Expected: FAIL.
+- [x] **Step 3: Implement** the component functions and routes.
+- [x] **Step 4: Run** the new tests, `tests/tenant_isolation` and `tests/unit`. Expected: PASS.
+- [x] **Step 5: Commit** `M5.4: system components with versioned changes`
 
 ---
 
@@ -450,7 +450,7 @@ def test_cross_tenant_component_routes_are_404(api, mint_org):
 **Interfaces:**
 - Consumes: every endpoint from Tasks 3–4. No new production code is expected. A fix found here goes into the owning module, with its test added there.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/end_to_end/test_m5_registry_round_trip.py
@@ -470,10 +470,10 @@ M5_PATHS = {"/v1/ai-systems", "/v1/ai-systems/{system_id}", "/v1/ai-systems/{sys
 def test_openapi_contains_every_m5_path(): assert M5_PATHS <= paths
 ```
 
-- [ ] **Step 2: Run** the three files. Expected: the OpenAPI drift test FAILS until regenerated; the others pass if Tasks 3–4 are correct. A failure is a bug in the owning task.
-- [ ] **Step 3: Regenerate** with `python -m gojeta.cli export-openapi`, and update the docs listed above.
-- [ ] **Step 4: Gates:** `ruff check . && ruff format --check . && mypy && lint-imports && GOJETA_REQUIRE_DB=1 pytest -q`; `alembic upgrade head && alembic downgrade base && alembic upgrade head` (head `0008`); `pnpm --filter web lint && pnpm --filter web typecheck && pnpm --filter web build`. Expected: all pass. Paste the real output into the PR.
-- [ ] **Step 5: Commit** `M5.5: registry exit test, secret scan, openapi, docs`
+- [x] **Step 2: Run** the three files. Expected: the OpenAPI drift test FAILS until regenerated; the others pass if Tasks 3–4 are correct. A failure is a bug in the owning task.
+- [x] **Step 3: Regenerate** with `python -m gojeta.cli export-openapi`, and update the docs listed above.
+- [x] **Step 4: Gates:** `ruff check . && ruff format --check . && mypy && lint-imports && GOJETA_REQUIRE_DB=1 pytest -q`; `alembic upgrade head && alembic downgrade base && alembic upgrade head` (head `0008`); `pnpm --filter web lint && pnpm --filter web typecheck && pnpm --filter web build`. Expected: all pass. Paste the real output into the PR.
+- [x] **Step 5: Commit** `M5.5: registry exit test, secret scan, openapi, docs`
 
 ---
 
@@ -490,13 +490,20 @@ def test_openapi_contains_every_m5_path(): assert M5_PATHS <= paths
   - audit actions `ai_system.retired` and `ai_system.reactivated`
 - `execution_location='runner'` and `runner_id` are rejected at the API until M13 (D9).
 - `GET /v1/ai-systems/{id}` does not embed components (baseline §8.1 has a separate components list). Component lists follow the house order `created_at DESC, id DESC`.
+- Recorded during implementation (PR #31):
+  - Task 2's first build (commit d1c6a33 on the old branch) was never pushed; it was rebuilt from this plan on `claude/project-thread-f8krqj`.
+  - Sensitive-key matching reads `-` as `_`, so `x-api-key` and `db-password` are rejected too (A14).
+  - No-op detection normalises numbers to the form PostgreSQL `jsonb` returns (`-0.0` becomes `0.0`, `1e300` is written out in full), so re-sending an unchanged config does not write a version. `1`, `1.0` and `true` still differ (A4).
+  - Lone UTF-16 surrogates are rejected with 422 in every text field and in config, alongside NUL (they cannot be stored and would otherwise surface as a 500).
+  - Path IDs with the wrong shape (including NUL) return the same 404 without a query; a malformed `project_id` query parameter returns 422.
+  - Only `llm`-family connector types exist today, so `retriever`, `vector_store`, `data_source`, `agent` and `tool` components cannot link a connector until the RAG (M10) and agent (M11) connectors arrive. The family rule is in place and tested.
 
 ## Exit checklist (ROADMAP M5)
-- [ ] A system with `llm`, `retriever`, `agent` and `tool` components (plus `data_source`) round-trips (`test_system_with_llm_retriever_agent_tool_round_trips`)
-- [ ] Each change bumps the version and writes an audit event (`test_component_crud_bumps_version_and_audits`, `test_patch_bumps_version_and_audits`, `test_concurrent_component_writes_get_consecutive_versions`)
-- [ ] A connector from another project is rejected with 422 (`test_connector_from_other_project_is_422`, `test_unusable_connector_ids_are_indistinguishable`)
-- [ ] A cross-tenant system ID gets 404 on every route (`test_cross_tenant_system_is_404`, `test_cross_tenant_component_routes_are_404`)
-- [ ] No secret in snapshots, audit rows or responses (`test_snapshot_never_contains_connector_config_or_credential`)
-- [ ] RLS coverage lists the three new tables; versions are append-only (Task 1 tests)
-- [ ] Alembic up, down and up with head 0008; OpenAPI regenerated and the snapshot test passes
+- [x] A system with `llm`, `retriever`, `agent` and `tool` components (plus `data_source`) round-trips (`test_system_with_llm_retriever_agent_tool_round_trips`)
+- [x] Each change bumps the version and writes an audit event (`test_component_crud_bumps_version_and_audits`, `test_patch_bumps_version_and_audits`, `test_concurrent_component_writes_get_consecutive_versions`)
+- [x] A connector from another project is rejected with 422 (`test_connector_from_other_project_is_422`, `test_unusable_connector_ids_are_indistinguishable`)
+- [x] A cross-tenant system ID gets 404 on every route (`test_cross_tenant_system_is_404`, `test_cross_tenant_component_routes_are_404`)
+- [x] No secret in snapshots, audit rows or responses (`test_snapshot_never_contains_connector_config_or_credential`)
+- [x] RLS coverage lists the three new tables; versions are append-only (Task 1 tests)
+- [x] Alembic up, down and up with head 0008; OpenAPI regenerated and the snapshot test passes
 - [ ] All quality gates pass in CI, and the PR lists each criterion with its proof

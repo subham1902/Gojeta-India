@@ -367,6 +367,8 @@ class JobResult(BaseModel):
 ---
 
 ### M5: Unified AI system registry
+_Status: implemented, in review (PR #31); see `docs/plan/STATUS.md`._
+
 **Goal:** one AI system can contain LLM, retrieval, agent, tool and data-source components (baseline 3.0 Phase 3), and every change to it is versioned.
 
 **Tables:**

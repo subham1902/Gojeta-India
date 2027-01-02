@@ -58,10 +58,11 @@ Python package: `src/gojeta/`. Web: `apps/web/`. Migrations: `infrastructure/mig
 - A test can only pass by weakening a security control.
 
 ## 8. Current state and next steps (handoff; OVERWRITE this section after every step, never append)
-_Last updated: 1 Jan 2027, after M4 merged to `main` (PR #10)._
+_Last updated: 2 Jan 2027, after M5 implementation was pushed (PR #31)._
 
-- **Milestone:** M4 is done and merged. One exit item is open: run `python scripts/live_smoke.py` (no key) once from a host with direct, uninspected egress and paste the output into `docs/plan/STATUS.md`; expected `passed: true`, status 401, `authentication_error`. The cloud dev sandbox re-signs TLS, so the probe fails closed there.
-- **Next milestone: M5 (unified AI system registry).** It has no task plan yet: write `docs/plan/milestones/M05-<slug>.md` from the M02/M04 template and get it reviewed before implementing. Branch `claude/m05-<slug>`.
-- **Owner decisions in force:** Redis Streams queue (G-ADR-024); no Anthropic API key anywhere; third IDs-only RLS bypass `ingestor_list_expired_jobs()` accepted; Redis AOF in Compose, production durability in M9; operator kill-switch endpoint in M8 (until then `docs/operations/kill-switch.md`).
-- **Deferred minors from M4:** listed under "Deviations" in the M4 plan and in STATUS open issues (e.g. `jobs:dead` has no length cap; health-fallback guard refusal can hide a real 404/405 once the budget is spent).
-- **Local setup:** see section 5 and `docs/operations/worker-isolation.md`; the observability profile needs `GOJETA_METRICS_TOKEN` and `GRAFANA_ADMIN_PASSWORD` in the env file.
+- **Milestone:** M5 (unified AI system registry) is implemented on branch `claude/project-thread-f8krqj`, draft [PR #31](https://github.com/subham1902/Gojeta-India/pull/31). It contains PR #29 (plan, owner decisions, task 1) plus tasks 2 to 5, and supersedes #29. All gates pass locally (1202 passed). Waiting on CI and the owner's review and merge; never merge it yourself.
+- **If CI or review asks for changes:** fix on that branch. The plan's "Deviations" section lists what was decided during implementation.
+- **M4 leftover:** run `python scripts/live_smoke.py` (no key) once from a host with direct, uninspected egress and paste the output into `docs/plan/STATUS.md`; expected `passed: true`, status 401, `authentication_error`. The cloud sandbox re-signs TLS, so it fails closed there.
+- **Next milestone after M5 merges: M6 (assessments and execution engine).** Blocked on G-ADR-022 (build vs integrate the test library): write the ADR proposal and ask the owner before planning M6. M6 must pin in-scope connectors' `updated_at` (or a hash of their non-secret config) at approval, and add `ON DELETE RESTRICT` FKs to components (owner decisions, 1 Jan 2027).
+- **Owner decisions in force:** Redis Streams queue (G-ADR-024); no Anthropic API key anywhere; the IDs-only RLS bypass `ingestor_list_expired_jobs()` is accepted; Redis AOF in Compose, production durability in M9; operator kill-switch endpoint in M8 (until then `docs/operations/kill-switch.md`); M5 owner decisions 1 to 3 in the M5 plan.
+- **Local setup without Docker** (the cloud sandbox): start PostgreSQL 16 with `initdb` and `pg_ctl` (superuser `gojeta`, password from `.env.example`), run `redis-server`, then `python -m gojeta.cli db-bootstrap` and `alembic upgrade head`. Add `GOJETA_SECRET_KEK` and the `gen-job-keys` output to `.env`. Otherwise see section 5 and `docs/operations/worker-isolation.md`.
