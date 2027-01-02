@@ -79,6 +79,8 @@ class Settings(BaseSettings):
     session_cookie_secure: bool = Field(
         default=True, validation_alias="GOJETA_SESSION_COOKIE_SECURE"
     )
+    # JSON logs with secret scrubbing (M9); plain logs only for local debugging and tests.
+    log_json: bool = Field(default=True, validation_alias="GOJETA_LOG_JSON")
     # HTTP hardening (M9). CORS is off unless origins are listed (the web app is same-origin).
     cors_allow_origins: Annotated[list[str], NoDecode] = Field(
         default_factory=list, validation_alias="GOJETA_CORS_ALLOW_ORIGINS"

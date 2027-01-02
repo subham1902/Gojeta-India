@@ -25,7 +25,15 @@ dependencies = [
 [project.optional-dependencies]
 # S3-compatible evidence store (G-ADR-028 §1): pip install -e ".[s3]"
 s3 = ["boto3>=1.34"]
-dev = ["pytest>=8", "ruff>=0.5", "mypy>=1.10", "import-linter>=2.1", "trustme>=1.1", "types-PyYAML>=6.0"]
+otel = [
+  "opentelemetry-sdk>=1.27",
+  "opentelemetry-exporter-otlp-proto-http>=1.27",
+  "opentelemetry-instrumentation-fastapi>=0.48b0",
+]
+dev = [
+  "pytest>=8", "ruff>=0.5", "mypy>=1.10", "import-linter>=2.1", "trustme>=1.1", "types-PyYAML>=6.0",
+  "gojeta[otel]",
+]
 
 [build-system]
 requires = ["setuptools>=68"]
@@ -55,7 +63,7 @@ mypy_path = "src"
 packages = ["gojeta"]
 
 [[tool.mypy.overrides]]
-module = ["boto3", "boto3.*", "weasyprint", "weasyprint.*"]
+module = ["boto3", "boto3.*", "weasyprint", "weasyprint.*", "opentelemetry", "opentelemetry.*"]
 ignore_missing_imports = true
 
 [tool.importlinter]
@@ -84,6 +92,12 @@ name = "Common imports nothing else from gojeta"
 type = "forbidden"
 source_modules = ["gojeta.common"]
 forbidden_modules = ["gojeta.api", "gojeta.control_plane", "gojeta.connectors", "gojeta.assurance", "gojeta.execution"]
+
+[[tool.importlinter.contracts]]
+name = "Observability helpers depend only on common and assurance"
+type = "forbidden"
+source_modules = ["gojeta.observability"]
+forbidden_modules = ["gojeta.api", "gojeta.control_plane", "gojeta.connectors", "gojeta.execution"]
 
 [[tool.importlinter.contracts]]
 name = "API layer does not reach into workers"

@@ -627,8 +627,11 @@ class ResultIngestor:
 
 def main() -> None:  # pragma: no cover - process entry point
     from gojeta.common.jobs.queue import RedisStreamsQueue
+    from gojeta.observability import configure_logging
+    from gojeta.observability.tracing import configure_tracing
 
-    logging.basicConfig(level=logging.INFO)
+    configure_logging("ingestor")
+    configure_tracing("ingestor")
     settings = get_settings()
     from gojeta.common import metrics
 

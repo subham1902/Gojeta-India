@@ -31,7 +31,6 @@ import logging
 import os
 import signal
 import socket
-import sys
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -72,6 +71,8 @@ from gojeta.connectors.base.contract import (
 from gojeta.connectors.registry import Registry
 from gojeta.execution.evidence import evidence_hook
 from gojeta.execution.test_runner import run_trials
+from gojeta.observability import configure_logging
+from gojeta.observability.tracing import configure_tracing
 
 logger = logging.getLogger("gojeta.execution.worker")
 
@@ -665,20 +666,6 @@ class Worker:
 # ---------------------------------------------------------------- entry point
 
 
-class _ExtrasFormatter(logging.Formatter):
-    """Appends the worker's structured fields (never configs, envelopes or credentials)."""
-
-    FIELDS = ("job_id", "job_type", "outcome", "entry_id")
-
-    def __init__(self) -> None:
-        super().__init__("%(levelname)s %(name)s %(message)s")
-
-    def format(self, record: logging.LogRecord) -> str:
-        base = super().format(record)
-        extras = [f"{k}={getattr(record, k)}" for k in self.FIELDS if hasattr(record, k)]
-        return f"{base} {' '.join(extras)}" if extras else base
-
-
 def refuse_database_env(environ: Mapping[str, str]) -> None:
     if any(name in environ for name in DB_ENV_VARS):
         raise SystemExit(DB_REFUSAL)
@@ -712,9 +699,8 @@ def build_worker(
 def run(http_factory: Callable[[], SafeHttpClient] = _default_http) -> None:
     """Build from the environment and run until SIGTERM/SIGINT (after the current job)."""
     refuse_database_env(os.environ)
-    handler = logging.StreamHandler(sys.stderr)
-    handler.setFormatter(_ExtrasFormatter())
-    logging.basicConfig(level=logging.INFO, handlers=[handler])
+    configure_logging("worker")  # JSON with job_id/job_type/outcome extras, scrubbed
+    configure_tracing("worker")
     settings = WorkerSettings()  # type: ignore[call-arg]
     worker = build_worker(settings, http_factory=http_factory)
     metrics.serve(settings.metrics_port, settings.metrics_bind)

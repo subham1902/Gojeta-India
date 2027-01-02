@@ -207,8 +207,11 @@ def main() -> None:  # pragma: no cover - process entry point
     from gojeta.common.jobs.queue import RedisStreamsQueue
     from gojeta.control_plane.jobs.dispatcher import Dispatcher
     from gojeta.control_plane.secrets.local import LocalEncryptedSecretStore
+    from gojeta.observability import configure_logging
+    from gojeta.observability.tracing import configure_tracing
 
-    logging.basicConfig(level=logging.INFO)
+    configure_logging("scheduler")
+    configure_tracing("scheduler")
     settings = get_settings()
     client = redis.Redis.from_url(
         settings.redis_url, decode_responses=True, socket_timeout=10, socket_connect_timeout=5

@@ -6,7 +6,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import SQLAlchemyError
 
-from gojeta.api.envelope import RequestIdMiddleware, envelope, register_error_handlers
+from gojeta.api.envelope import (
+    RequestIdMiddleware,
+    current_request_id,
+    envelope,
+    register_error_handlers,
+)
 from gojeta.api.hardening import BodyLimitMiddleware, SecurityHeadersMiddleware
 from gojeta.api.routes.ai_systems import router as ai_systems_router
 from gojeta.api.routes.api_keys import router as api_keys_router
@@ -25,6 +30,8 @@ from gojeta.api.routes.organisations import router as organisations_router
 from gojeta.api.routes.projects import router as projects_router
 from gojeta.api.routes.reports import router as reports_router
 from gojeta.common.config import get_settings
+from gojeta.observability import configure_logging
+from gojeta.observability.tracing import configure_tracing, instrument_fastapi
 
 
 def live() -> dict[str, Any]:
@@ -56,6 +63,10 @@ def create_app() -> FastAPI:
         title="Gojeta API", version="0.0.1", docs_url="/v1/docs", openapi_url="/v1/openapi.json"
     )
     settings = get_settings()
+    if settings.log_json:
+        configure_logging("api", context=lambda: {"request_id": current_request_id() or None})
+    if configure_tracing("api"):
+        instrument_fastapi(application)
     # Added inner to outer: security headers wrap everything, including CORS and error replies.
     application.add_middleware(MetricsMiddleware)  # inner: sees the matched route
     application.add_middleware(BodyLimitMiddleware, max_bytes=settings.max_body_bytes)
