@@ -48,7 +48,7 @@ def client(app: FastAPI) -> Iterator[TestClient]:
 
 def test_error_status_covers_every_code() -> None:
     assert set(ERROR_STATUS) == set(ErrorCode)
-    assert len(ErrorCode) == 18
+    assert len(ErrorCode) == 19  # M9 added PAYLOAD_TOO_LARGE
     assert ERROR_STATUS[ErrorCode.VALIDATION_FAILED] == 422
     assert ApiError(ErrorCode.NOT_FOUND, "x").status == 404
     assert ApiError(ErrorCode.NOT_FOUND, "x").details == {}

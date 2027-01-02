@@ -1,8 +1,8 @@
 from functools import lru_cache
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import Field, SecretStr
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import Field, SecretStr, field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 class Settings(BaseSettings):
@@ -79,9 +79,29 @@ class Settings(BaseSettings):
     session_cookie_secure: bool = Field(
         default=True, validation_alias="GOJETA_SESSION_COOKIE_SECURE"
     )
+    # HTTP hardening (M9). CORS is off unless origins are listed (the web app is same-origin).
+    cors_allow_origins: Annotated[list[str], NoDecode] = Field(
+        default_factory=list, validation_alias="GOJETA_CORS_ALLOW_ORIGINS"
+    )
+    max_body_bytes: int = Field(
+        default=1024 * 1024, ge=1024, validation_alias="GOJETA_MAX_BODY_BYTES"
+    )
+    rate_limit_per_minute: int = Field(
+        default=600, ge=1, validation_alias="GOJETA_RATE_LIMIT_PER_MINUTE"
+    )
+    auth_rate_limit_per_minute: int = Field(
+        default=30, ge=1, validation_alias="GOJETA_AUTH_RATE_LIMIT_PER_MINUTE"
+    )
     metrics_token: SecretStr | None = Field(default=None, validation_alias="GOJETA_METRICS_TOKEN")
     metrics_port: int = Field(default=9100, ge=1, le=65535, validation_alias="GOJETA_METRICS_PORT")
     metrics_bind: str = Field(default="127.0.0.1", validation_alias="GOJETA_METRICS_BIND")
+
+    @field_validator("cors_allow_origins", mode="before")
+    @classmethod
+    def _split_origins(cls, v: object) -> object:
+        if isinstance(v, str):
+            return [o.strip() for o in v.split(",") if o.strip()]
+        return v
 
 
 class WorkerSettings(BaseSettings):

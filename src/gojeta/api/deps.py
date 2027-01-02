@@ -10,6 +10,7 @@ from fastapi import Depends, Request
 from sqlalchemy import Connection
 
 from gojeta.api.envelope import current_request_id
+from gojeta.api.hardening import enforce_rate
 from gojeta.common.config import get_settings
 from gojeta.common.errors import ApiError, ErrorCode
 from gojeta.common.jobs.queue import RedisStreamsQueue
@@ -112,7 +113,9 @@ def get_context(
     header = request.headers.get("authorization")
     sid = request.cookies.get(SESSION_COOKIE)
     if header or not sid:
-        return authenticate(header, request_id=current_request_id(), ip=ip, user_agent=ua)
+        ctx = authenticate(header, request_id=current_request_id(), ip=ip, user_agent=ua)
+        enforce_rate(redis_client, f"actor:{ctx.actor_id}", get_settings().rate_limit_per_minute)
+        return ctx
     session = SessionStore(redis_client).load(sid)
     if session is None:
         raise ApiError(ErrorCode.AUTHENTICATION_REQUIRED, "Authentication required.")
@@ -121,7 +124,17 @@ def get_context(
         if not sent or not hmac.compare_digest(sent, session.csrf):
             raise ApiError(ErrorCode.FORBIDDEN, "Missing or invalid CSRF token.")
     request.state.session_id = sid
-    return session_context(session, request_id=current_request_id(), ip=ip, user_agent=ua)
+    ctx = session_context(session, request_id=current_request_id(), ip=ip, user_agent=ua)
+    enforce_rate(redis_client, f"actor:{ctx.actor_id}", get_settings().rate_limit_per_minute)
+    return ctx
+
+
+def limit_unauthenticated(
+    request: Request, redis_client: Annotated[redis.Redis, Depends(get_redis)]
+) -> None:
+    """Per-IP limit for routes reachable without credentials (sign-in)."""
+    ip = normalise_ip(request.client.host if request.client else None) or "unknown"
+    enforce_rate(redis_client, f"ip:{ip}", get_settings().auth_rate_limit_per_minute)
 
 
 def require_scopes(*scopes: str) -> Callable[..., RequestContext]:

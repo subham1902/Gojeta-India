@@ -2,10 +2,12 @@ from typing import Any
 
 import redis
 from fastapi import FastAPI, Response
+from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from gojeta.api.envelope import RequestIdMiddleware, envelope, register_error_handlers
+from gojeta.api.hardening import BodyLimitMiddleware, SecurityHeadersMiddleware
 from gojeta.api.routes.ai_systems import router as ai_systems_router
 from gojeta.api.routes.api_keys import router as api_keys_router
 from gojeta.api.routes.assessments import router as assessments_router
@@ -53,8 +55,28 @@ def create_app() -> FastAPI:
     application = FastAPI(
         title="Gojeta API", version="0.0.1", docs_url="/v1/docs", openapi_url="/v1/openapi.json"
     )
+    settings = get_settings()
+    # Added inner to outer: security headers wrap everything, including CORS and error replies.
     application.add_middleware(MetricsMiddleware)  # inner: sees the matched route
+    application.add_middleware(BodyLimitMiddleware, max_bytes=settings.max_body_bytes)
     application.add_middleware(RequestIdMiddleware)
+    if settings.cors_allow_origins:
+        application.add_middleware(
+            CORSMiddleware,
+            allow_origins=settings.cors_allow_origins,
+            allow_credentials=True,
+            allow_methods=["GET", "POST", "PATCH", "DELETE"],
+            allow_headers=[
+                "Authorization",
+                "Content-Type",
+                "Idempotency-Key",
+                "X-CSRF-Token",
+                "X-Request-Id",
+            ],
+            expose_headers=["X-Request-Id", "Retry-After"],
+            max_age=600,
+        )
+    application.add_middleware(SecurityHeadersMiddleware, hsts=settings.session_cookie_secure)
     register_error_handlers(application)
     application.add_api_route("/v1/health/live", live, methods=["GET"])
     application.add_api_route("/v1/health/ready", ready, methods=["GET"])

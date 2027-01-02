@@ -16,6 +16,7 @@ from gojeta.api.deps import (
     SESSION_COOKIE,
     get_oidc_client,
     get_redis,
+    limit_unauthenticated,
 )
 from gojeta.api.envelope import Envelope, current_request_id, envelope
 from gojeta.common.config import get_settings
@@ -37,7 +38,12 @@ def _safe_return(path: str | None) -> str:
     return path[:512]
 
 
-@router.get("/login", status_code=302, response_class=RedirectResponse)
+@router.get(
+    "/login",
+    dependencies=[Depends(limit_unauthenticated)],
+    status_code=302,
+    response_class=RedirectResponse,
+)
 def login(
     oidc: OidcDep, r: RedisDep, return_to: Annotated[str | None, Query(max_length=512)] = None
 ) -> RedirectResponse:
@@ -61,7 +67,12 @@ def _set_cookies(resp: Response, sid: str, csrf: str) -> None:
                     samesite="lax", path="/")  # fmt: skip
 
 
-@router.get("/callback", status_code=302, response_class=RedirectResponse)
+@router.get(
+    "/callback",
+    dependencies=[Depends(limit_unauthenticated)],
+    status_code=302,
+    response_class=RedirectResponse,
+)
 def callback(
     request: Request,
     oidc: OidcDep,

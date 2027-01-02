@@ -37,6 +37,9 @@ from gojeta.control_plane.organisations.service import OrgKind, insert_organisat
 os.environ.setdefault("GOJETA_API_KEY_PEPPER", "test-pepper-not-a-secret")
 os.environ.setdefault("GOJETA_OWNER_DB_PASSWORD", "owner-local-only")
 os.environ.setdefault("GOJETA_APP_DB_PASSWORD", "app-local-only")
+# Rate limits are exercised in tests/security/test_http_hardening.py; keep them out of the way elsewhere.
+os.environ.setdefault("GOJETA_RATE_LIMIT_PER_MINUTE", "100000")
+os.environ.setdefault("GOJETA_AUTH_RATE_LIMIT_PER_MINUTE", "100000")
 # Evidence objects go to a throwaway directory; the report key is a fixed test-only seed.
 os.environ.setdefault("GOJETA_OBJECT_STORE_PATH", tempfile.mkdtemp(prefix="gojeta-objects-"))
 os.environ.setdefault(
