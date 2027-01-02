@@ -17,9 +17,13 @@ dependencies = [
   "idna>=3.7",
   "prometheus-client>=0.20",
   "pyyaml>=6.0",
+  "jinja2>=3.1",
+  "weasyprint>=70",
 ]
 
 [project.optional-dependencies]
+# S3-compatible evidence store (G-ADR-028 §1): pip install -e ".[s3]"
+s3 = ["boto3>=1.34"]
 dev = ["pytest>=8", "ruff>=0.5", "mypy>=1.10", "import-linter>=2.1", "trustme>=1.1", "types-PyYAML>=6.0"]
 
 [build-system]
@@ -30,7 +34,11 @@ build-backend = "setuptools.build_meta"
 where = ["src"]
 
 [tool.setuptools.package-data]
-gojeta = ["assurance/test_library/**/*.yaml", "assurance/test_library/*.md"]
+gojeta = [
+  "assurance/test_library/**/*.yaml",
+  "assurance/test_library/*.md",
+  "control_plane/reporting/templates/**/*",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

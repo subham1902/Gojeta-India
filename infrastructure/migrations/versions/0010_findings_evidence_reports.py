@@ -210,7 +210,8 @@ def upgrade() -> None:
         _fk(["previous_finding_id"], "findings", "findings_previous_fk"),
         sa.CheckConstraint(f"status IN ({_FINDING_STATUSES})", name="findings_status_check"),
         sa.CheckConstraint(
-            "severity IN ('critical','high','medium','low','info')", name="findings_severity_check"
+            "severity IN ('critical','high','medium','low','informational')",
+            name="findings_severity_check",
         ),
         sa.CheckConstraint(
             "confidence IS NULL OR confidence IN ('high','medium','low')",

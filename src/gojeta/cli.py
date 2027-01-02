@@ -161,6 +161,8 @@ def gen_job_keys(key_id: str = "k1") -> str:
         f"GOJETA_JOB_VERIFY_KEYS={key_id}={signing_public}\n"
         f"GOJETA_WORKER_JOB_PUBLIC_KEY={worker_public}\n"
         f"GOJETA_WORKER_JOB_PRIVATE_KEY={worker_private}\n"
+        f"GOJETA_REPORT_SIGNING_KEY={generate_keypair()[0]}\n"
+        "GOJETA_REPORT_SIGNING_KEY_ID=report-1\n"
     )
 
 

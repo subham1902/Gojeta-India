@@ -13,6 +13,8 @@
 - Why: the cloud worker holds no storage credentials and needs no second egress route (its HTTP client only reaches the authorisation's allowlist). The result stream cap for `test.execute` rises to 1 MiB, and the per-trial body is capped (64 KiB each side, truncation recorded).
 - Presigned uploads return with the runner in M13, where the runner is outside Gojeta's network.
 
+**As built in M7:** the stored object is the canonical JSON of the trial evidence (the bytes the worker hashed), so `POST /v1/evidence/{id}/verify` is a plain re-hash. The ingestor additionally refuses evidence looser than the organisation's `evidence_mode` (`EVIDENCE_POLICY`). The authorisation document upload takes a raw `application/pdf` body instead of multipart.
+
 ## 3. Identity provider (G-ADR-019, before M8)
 - Standard OIDC authorisation code + PKCE against any compliant issuer, configured by `GOJETA_OIDC_ISSUER`, `GOJETA_OIDC_CLIENT_ID`, `GOJETA_OIDC_CLIENT_SECRET`, `GOJETA_OIDC_REDIRECT_URI`.
 - Reference deployment: Keycloak (Apache-2.0), Compose profile `identity`. Tests use an in-process fake issuer with its own JWKS; no real IdP is called in CI.

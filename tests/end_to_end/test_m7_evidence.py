@@ -103,7 +103,7 @@ def test_worker_digest_mismatch_discards_result(
 
     monkeypatch.setattr(worker_evidence, "evidence_digest", lambda _e: "0" * 64)
     w, approver = aworld
-    aid, execs = _run(w, approver)
+    _, execs = _run(w, approver)
     e = execs["llm.prompt_injection.direct"]
     assert e["status"] == "failed"
     assert "job failed: EVIDENCE_INTEGRITY" in e["limitations"]

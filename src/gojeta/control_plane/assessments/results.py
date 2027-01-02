@@ -19,6 +19,7 @@ from gojeta.common.jobs.protocol import JobResult, TestExecuteResult
 from gojeta.control_plane.assessments.state import AssessmentStatus, Event, next_status
 from gojeta.control_plane.audit.service import record_audit
 from gojeta.control_plane.context import RequestContext
+from gojeta.control_plane.findings.service import create_findings_for_assessment
 
 TERMINAL_EXEC = ("completed", "failed", "cancelled", "skipped")
 
@@ -225,3 +226,4 @@ def roll_up(conn: Connection, org: str, assessment_id: str, ctx: RequestContext)
         resource_id=assessment_id,
         details={"status": new.value, "executions": len(rows)},
     )
+    create_findings_for_assessment(conn, org, assessment_id, ctx)

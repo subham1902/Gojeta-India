@@ -42,6 +42,16 @@ Deviations, decided during M6:
 4. Reports: `ReportContent`, Jinja2 HTML + WeasyPrint PDF, manifest, Ed25519 signature, publish/supersede, PDF download.
 5. Slice A demo script + e2e test; `docs/demo/slice-a.md`.
 
+**M7 outcome (2 Jan 2027): implemented.** 1,368 tests pass (`GOJETA_REQUIRE_DB=1`), ruff, mypy, lint-imports clean, alembic base↔head clean (head 0010). Exit proof: `tests/end_to_end/test_slice_a.py` (the demo script end to end against the fake target: findings confirmed, every evidence hash, the authorisation document and the report signature verify), `test_m7_evidence.py` (redaction in evidence, metadata-only mode, tampered object fails verify, worker digest mismatch → `EVIDENCE_INTEGRITY`, looser-than-policy evidence → `EVIDENCE_POLICY`, cross-tenant 404, document attach once with hash match), `test_m7_findings.py` (G-ADR-017 transitions, accepted-risk approver + rationale, no-evidence confirm → 409, dedupe link, tenant 404), `test_m7_reports.py` (only reportable findings, signed manifest, tamper detection, published rows frozen by trigger, revise/supersede), `tests/unit/test_redaction.py`, `test_normalisation.py`, `test_report_signing.py`.
+Deviations, decided during M7:
+- Evidence travels inline in results (G-ADR-028 §2); the stored object is the canonical JSON the worker hashed, so verification is a plain re-hash. The credential is scrubbed before hashing.
+- The ingestor also refuses evidence whose redaction mode is looser than the organisation's current policy (`EVIDENCE_POLICY`).
+- `POST /v1/authorisations/{id}/document` takes the raw PDF body (`Content-Type: application/pdf`), not multipart, to avoid a form parser; it reads the body before the 20 MiB check (a global body-size limit is M9 work).
+- `GET /v1/reports/{id}/pdf` streams the PDF from the store (audited) instead of a presigned URL; presigned URLs come with S3 in deployment.
+- MinIO is not yet in Compose (object lock, retention mode): moved to M9 with the deployment work. `LocalObjectStore` refuses `GOJETA_ENV=live`.
+- Reports add `GET /v1/report-signing-key` and `POST /v1/reports/{id}/verify`; revisions use `POST /v1/reports/{id}/revise`.
+- Until M8 adds roles, `accepted_risk` needs scopes `findings:write` + `assessments:approve`; `verified` (and retest-failed → `confirmed`) are refused through the API until retests exist (M12).
+
 ## M8: Identity, RBAC, operator access, workbench
 1. Users, memberships, operator grants (migration); roles → scopes table.
 2. OIDC BFF (login/callback/logout), fake issuer in tests, Redis sessions, CSRF, MFA, idle/absolute expiry.

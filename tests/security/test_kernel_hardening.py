@@ -157,3 +157,24 @@ def test_app_role_cannot_write_the_test_library(settings_for_db: Any) -> None:
                 c.execute(sa.text(stmt))
     finally:
         engine.dispose()
+
+
+def test_app_role_cannot_rewrite_evidence_or_history(settings_for_db: Any) -> None:
+    """M7: evidence metadata and finding status history are append-only for the app role."""
+    import sqlalchemy as sa
+
+    engine = sa.create_engine(settings_for_db.app_url)
+    try:
+        for stmt in (
+            "UPDATE evidence_artifacts SET sha256 = repeat('0', 64)",
+            "DELETE FROM evidence_artifacts",
+            "UPDATE finding_status_history SET rationale = 'x'",
+            "DELETE FROM finding_status_history",
+            "DELETE FROM findings",
+            "DELETE FROM reports",
+            "UPDATE authorisations SET document_sha256 = 'x'",
+        ):
+            with engine.connect() as c, pytest.raises(sa.exc.ProgrammingError):
+                c.execute(sa.text(stmt))
+    finally:
+        engine.dispose()

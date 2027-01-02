@@ -11,7 +11,7 @@ Update this file in every PR. Status values: `done`, `in progress`, `next`, `pla
 | M4 | Execution skeleton, authorisations, connector lifecycle | **done** (merged 1 Jan 2027 on the owner's go-ahead; one exit item still open: the keyless live Anthropic probe needs one run from a host with direct egress). Queue decided: [G-ADR-024](../adr/G-ADR-024.md) | [M04-execution-skeleton.md](milestones/M04-execution-skeleton.md) | [#10](https://github.com/subham1902/Gojeta-India/pull/10), #25, #26, #27 |
 | M5 | Unified AI system registry | **in review** (all five tasks done; CI green; waiting on the owner's review) | [M05-ai-system-registry.md](milestones/M05-ai-system-registry.md) | [#29](https://github.com/subham1902/Gojeta-India/pull/29) (plan, task 1), [#31](https://github.com/subham1902/Gojeta-India/pull/31) (implementation; supersedes #29) |
 | M6 | Assessments and execution engine | **implemented in PR #32** (G-ADR-022 decided by G-ADR-027) | [JOURNEY-M06-M11.md](milestones/JOURNEY-M06-M11.md) | [#32](https://github.com/subham1902/Gojeta-India/pull/32) |
-| M7 | Findings, evidence, reports: Slice A | planned (needs object-storage decision) | to be written | |
+| M7 | Findings, evidence, reports: Slice A | **implemented in PR #32** (object storage provisional, G-ADR-028) | [JOURNEY-M06-M11.md](milestones/JOURNEY-M06-M11.md) | [#32](https://github.com/subham1902/Gojeta-India/pull/32) |
 | M8 | Identity, RBAC, operator access, workbench | planned (needs identity-provider decision) | to be written | |
 | M9 | Production readiness / engagement gate | planned (needs hosting, residency and backup decisions) | to be written | |
 | M10 | RAG path | planned | to be written | |

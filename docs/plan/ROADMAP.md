@@ -482,6 +482,8 @@ params: {temperature: 0.7, max_tokens: 256}
 ---
 
 ### M7: Findings, evidence, reports, Slice A demo
+**Status (2 Jan 2027):** implemented in PR #32; deviations are listed in `docs/plan/milestones/JOURNEY-M06-M11.md` ("M7 outcome").
+
 **Goal:** trials become reviewed findings backed by tamper-evident evidence, and a published report is signed. This completes Slice A.
 
 **Evidence** (`gojeta.control_plane.evidence`):

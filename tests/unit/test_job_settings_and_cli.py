@@ -77,8 +77,12 @@ def test_gen_job_keys_prints_parseable_keys_and_writes_nothing(
         "GOJETA_JOB_VERIFY_KEYS",
         "GOJETA_WORKER_JOB_PUBLIC_KEY",
         "GOJETA_WORKER_JOB_PRIVATE_KEY",
+        "GOJETA_REPORT_SIGNING_KEY",
+        "GOJETA_REPORT_SIGNING_KEY_ID",
     }
     load_private_key(lines["GOJETA_JOB_SIGNING_KEY"])
+    load_private_key(lines["GOJETA_REPORT_SIGNING_KEY"])
+    assert lines["GOJETA_REPORT_SIGNING_KEY"] != lines["GOJETA_JOB_SIGNING_KEY"]
     kid = lines["GOJETA_JOB_SIGNING_KEY_ID"]
     assert set(parse_verify_keys(lines["GOJETA_JOB_VERIFY_KEYS"])) == {kid}
     load_x25519_private_key(lines["GOJETA_WORKER_JOB_PRIVATE_KEY"])
