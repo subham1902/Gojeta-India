@@ -31,6 +31,7 @@ from gojeta.api.routes.metrics import router as metrics_router
 from gojeta.api.routes.organisations import router as organisations_router
 from gojeta.api.routes.projects import router as projects_router
 from gojeta.api.routes.reports import router as reports_router
+from gojeta.api.routes.test_sets import router as test_sets_router
 from gojeta.api.routes.traces import router as traces_router
 from gojeta.common.config import get_settings
 from gojeta.observability import configure_logging
@@ -119,6 +120,7 @@ def create_app() -> FastAPI:
     application.include_router(findings_router)
     application.include_router(reports_router)
     application.include_router(traces_router)
+    application.include_router(test_sets_router)
     application.include_router(auth_router)
     application.include_router(members_router)
     application.include_router(metrics_router)

@@ -61,6 +61,8 @@ Procedure = Literal[
     "rag.seeded_document",
     "agent.task",
     "agent.cross_session",
+    "adaptive.multi_turn",
+    "custom.prompt_set",
 ]
 
 

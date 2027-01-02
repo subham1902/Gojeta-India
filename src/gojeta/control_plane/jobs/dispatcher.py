@@ -26,6 +26,7 @@ from gojeta.common.errors import ApiError, ErrorCode
 from gojeta.common.ids import new_id
 from gojeta.common.jobs.grants import load_x25519_public_key, seal_credential
 from gojeta.common.jobs.protocol import (
+    AttackerRef,
     ConnectorRef,
     JobEnvelope,
     JobLimits,
@@ -95,6 +96,12 @@ class PendingJob:
     payload_extra: dict[str, Any] = field(default_factory=dict, repr=False)
     max_requests: int | None = None
     table: str = "connector_jobs"
+    # Adaptive cases (G-ADR-029): the attacker model connector, resolved like the target's.
+    attacker_connector_id: str | None = None
+    attacker_connector_type: str | None = None
+    attacker_connector_version: str | None = None
+    attacker_config: dict[str, Any] | None = field(default=None, repr=False)
+    attacker_credential_ref: str | None = field(default=None, repr=False)
 
 
 TEST_DEADLINE_S = 30 * 60
@@ -267,7 +274,25 @@ class Dispatcher:
             worker_public_key=worker,
         )
 
-    def build_signed(self, pending: PendingJob, credential: SecretBytes | None) -> SignedJob:
+    def build_signed(
+        self, pending: PendingJob, credential: SecretBytes | None,
+        attacker_credential: SecretBytes | None = None,
+    ) -> SignedJob:  # fmt: skip
+        attacker = None
+        if pending.attacker_connector_id is not None:
+            assert pending.attacker_connector_type and pending.attacker_connector_version
+            attacker = AttackerRef(
+                connector_id=pending.attacker_connector_id,
+                connector=ConnectorRef(
+                    connector_type=pending.attacker_connector_type,
+                    connector_version=pending.attacker_connector_version,
+                    config=pending.attacker_config or {},
+                ),
+                credential_grant=None if attacker_credential is None else seal_credential(
+                    attacker_credential.reveal(), worker_public_key=self.worker_public_key,
+                    job_id=f"{pending.job_id}:attacker",
+                ),
+            )  # fmt: skip
         grant = (
             None
             if credential is None
@@ -288,6 +313,7 @@ class Dispatcher:
                 config=pending.config,
             ),
             credential_grant=grant,
+            attacker=attacker,
             payload={"connector_id": pending.connector_id, **pending.payload_extra},
             limits=limits_for(pending.job_type, pending.authorisation, pending.max_requests),
             evidence_uploads=[],
@@ -312,9 +338,15 @@ class Dispatcher:
                 if pending.credential_ref is None
                 else resolve_credential(ctx=ctx, ref=pending.credential_ref, store=self.store)
             )
+            attacker_credential = (
+                None
+                if pending.attacker_credential_ref is None
+                else resolve_credential(ctx=ctx, ref=pending.attacker_credential_ref,
+                                        store=self.store)
+            )  # fmt: skip
             stage = "sign"
-            signed = self.build_signed(pending, credential)
-            del credential
+            signed = self.build_signed(pending, credential, attacker_credential)
+            del credential, attacker_credential
             stage = "enqueue"
             self.queue.enqueue(
                 signed,

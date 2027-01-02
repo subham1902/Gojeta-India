@@ -104,4 +104,7 @@ class ReportContent(BaseModel):
     framework_mapping: list[FrameworkMapping]
     data_handling: dict[str, Any]
     narrative: dict[str, str] = Field(default_factory=dict)
+    # G-ADR-029: adaptive results depend on the customer-chosen attacker model, so it is disclosed
+    attacker_models: list[dict[str, str]] = Field(default_factory=list)
+    imported_test_sets: list[dict[str, str]] = Field(default_factory=list)
     disclaimer: str = DISCLAIMER

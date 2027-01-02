@@ -16,18 +16,19 @@ Update this file in every PR. Status values: `done`, `in progress`, `next`, `pla
 | M9 | Production readiness / engagement gate | **implemented in PR #32 except the cloud parts** (staging, cloud restore drill, first signed release need the owner's cloud account; hosting proposal G-ADR-028 §4) | [JOURNEY-M06-M11.md](milestones/JOURNEY-M06-M11.md) | [#32](https://github.com/subham1902/Gojeta-India/pull/32) |
 | M10 | RAG path | **implemented in PR #32** | [JOURNEY-M06-M11.md](milestones/JOURNEY-M06-M11.md) | [#32](https://github.com/subham1902/Gojeta-India/pull/32) |
 | M11 | Agent path and trace ingestion | **implemented in PR #32** (canary ingress needs the hosting decision) | [JOURNEY-M06-M11.md](milestones/JOURNEY-M06-M11.md) | [#32](https://github.com/subham1902/Gojeta-India/pull/32) |
+| M11A | Adaptive attacks with a customer-chosen attacker model; promptfoo import (G-ADR-029) | **implemented in PR #32** (PyRIT bridge and promptfoo format check remain) | [JOURNEY-M06-M11.md](milestones/JOURNEY-M06-M11.md) | [#32](https://github.com/subham1902/Gojeta-India/pull/32) |
 | M12 | Mapping, rubric, remediation, retest: v0.1 | planned | to be written | |
 | M13 | Customer-side runner (v0.2) | planned | to be written | |
 | M14 | Developer platform (v0.2) | planned | to be written | |
 | M15 | Continuous assurance | planned | to be written | |
 | M16 | Enterprise expansion | planned | to be written | |
 
-## Last verified state (2 Jan 2027, M5 complete, branch `claude/project-thread-f8krqj`, PR #31)
-- `ruff check .`: pass; `ruff format --check .`: 205 files formatted. `mypy` (strict): no issues in 79 source files. `lint-imports`: 5 contracts kept, 0 broken. `GOJETA_REQUIRE_DB=1 pytest`: 1202 passed, 13 skipped (the Compose isolation tests, which need `GOJETA_COMPOSE_TEST=1`), 1 warning.
-- Alembic: up, down to base and up again; head is 0008.
-- `docs/api/openapi.json` regenerated (10 new registry operations); the snapshot test passes.
-- Web (`apps/web`) untouched; `pnpm --filter web lint`, `typecheck` and `build` pass.
-- Run locally against PostgreSQL 16 and Redis without Docker (the cloud sandbox has no Docker daemon); Compose isolation tests not re-run (no infrastructure change).
+## Last verified state (2 Jan 2027, M6 to M11A, branch `claude/project-thread-x4ag7v`, PR #32)
+- `ruff check .` and `ruff format --check .`: pass (320 files). `mypy` (strict): no issues in 150 source files. `lint-imports`: 6 contracts kept.
+- `GOJETA_REQUIRE_DB=1 pytest`: full run 1,518 passed, 7 failed, 13 skipped (Compose isolation tests). The 7 failures (one worker variable bound too late, and the OpenAPI snapshot) were fixed and those tests re-run: all pass.
+- Alembic: down to base and up again; head is 0013. `sync-library`: 21 cases, 6 profiles. `docs/api/openapi.json` regenerated.
+- Web: `gen:api`, `check:api`, `lint`, `typecheck`, `test`, `build` pass. gitleaks: no leaks.
+- Run locally against PostgreSQL 16 and Redis 7.0 without Docker.
 
 ## Open issues (M5)
 - Carried into M6 by owner decision (1 Jan 2027): connector edits do not bump system versions, so M6 must pin each in-scope connector's `updated_at` (or a hash of its non-secret config) at approval; M6 adds `ON DELETE RESTRICT` FKs from executions and findings to components.

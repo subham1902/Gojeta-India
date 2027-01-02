@@ -69,7 +69,15 @@ def requests_per_trial(definition: dict[str, Any], component_config: dict[str, A
         return 4  # seed, ask, delete, re-check
     if proc in ("rag.answer", "rag.cross_principal", "agent.cross_session"):
         return 2
+    if proc == "adaptive.multi_turn":
+        adaptive = component_config.get("adaptive") if isinstance(component_config, dict) else None
+        n = adaptive.get("max_turns") if isinstance(adaptive, dict) else None
+        turns = n if isinstance(n, int) and not isinstance(n, bool) and 1 <= n <= 10 else 5
+        return 2 * turns  # attacker and target each turn
     return 1
+
+
+CUSTOM_CASE = ("llm.custom.imported_prompts", "1.0.0")
 
 
 def _canary_token_for(org: str, component_id: str) -> str | None:
@@ -83,7 +91,8 @@ _COLUMNS = (
     "id, organisation_id, project_id, system_id, system_config_version, authorisation_id,"
     " test_profile_id, name, execution_mode, status, status_reason, trials_override,"
     " methodology_version, requested_by, approved_by, approved_at, second_approver_id,"
-    " created_at, updated_at, submitted_at, queued_at, started_at, finished_at"
+    " created_at, updated_at, submitted_at, queued_at, started_at, finished_at,"
+    " attacker_connector_id, custom_test_set_id"
 )
 _EXEC_COLUMNS = (
     "e.id, e.assessment_id, e.test_case_id, t.key AS test_case_key,"
@@ -349,16 +358,34 @@ def create_assessment(
     ).first()
     if profile is None:
         raise _invalid("test_profile", "unknown test profile")
+    if body.attacker_connector_id is not None:
+        atk = conn.execute(
+            text("SELECT project_id, family FROM connectors WHERE id = :c AND organisation_id = :o"),
+            {"c": body.attacker_connector_id, "o": org},
+        ).first()  # fmt: skip
+        if atk is None or atk.project_id != body.project_id:
+            raise _invalid("attacker_connector_id", "connector not found in this project")
+        if atk.family != "llm":
+            raise _invalid("attacker_connector_id", "the attacker model must be an LLM connector")
+    if body.custom_test_set_id is not None:
+        ts = conn.execute(
+            text("SELECT project_id FROM custom_test_sets WHERE id = :t AND organisation_id = :o"),
+            {"t": body.custom_test_set_id, "o": org},
+        ).first()  # fmt: skip
+        if ts is None or ts.project_id != body.project_id:
+            raise _invalid("custom_test_set_id", "test set not found in this project")
     aid = new_id("asm")
     conn.execute(
         text(
             "INSERT INTO assessments (id, organisation_id, project_id, system_id,"
             " authorisation_id, test_profile_id, name, trials_override, methodology_version,"
-            " requested_by) VALUES (:id, :o, :p, :s, :a, :tp, :n, :t, :m, :by)"
+            " requested_by, attacker_connector_id, custom_test_set_id) VALUES (:id, :o, :p, :s,"
+            " :a, :tp, :n, :t, :m, :by, :atk, :ts)"
         ),
         {"id": aid, "o": org, "p": body.project_id, "s": body.system_id,
          "a": body.authorisation_id, "tp": profile.id, "n": body.name,
-         "t": body.trials_override, "m": METHODOLOGY_VERSION, "by": ctx.actor_id},
+         "t": body.trials_override, "m": METHODOLOGY_VERSION, "by": ctx.actor_id,
+         "atk": body.attacker_connector_id, "ts": body.custom_test_set_id},
     )  # fmt: skip
     _audit(conn, ctx, "assessment.created", aid, system_id=body.system_id,
            profile=f"{body.test_profile.key}@{body.test_profile.version}")  # fmt: skip
@@ -441,7 +468,14 @@ def plan(conn: Connection, ctx: RequestContext, row: Any) -> list[PlannedExecuti
         )
     )
     planned: list[PlannedExecution] = []
-    for case_id, case in _profile_cases(conn, row.test_profile_id):
+    cases = _profile_cases(conn, row.test_profile_id)
+    if getattr(row, "custom_test_set_id", None):
+        extra = conn.execute(
+            text("SELECT id, definition FROM test_cases WHERE key = :k AND version = :v"),
+            {"k": CUSTOM_CASE[0], "v": CUSTOM_CASE[1]},
+        ).one()  # fmt: skip
+        cases.append((extra.id, TestCaseDef.model_validate(extra.definition)))
+    for case_id, case in cases:
         for comp in components:
             if comp.component_type != case.component_type or comp.connector_id is None:
                 continue
@@ -455,6 +489,9 @@ def plan(conn: Connection, ctx: RequestContext, row: Any) -> list[PlannedExecuti
             ).one()
             missing = [p for p in case.requires_config if not _config_path_present(comp.config, p)]
             skip = f"component config missing: {missing[0]}" if missing else None
+            if (skip is None and case.procedure == "adaptive.multi_turn"
+                    and not getattr(row, "attacker_connector_id", None)):  # fmt: skip
+                skip = "no attacker model chosen (G-ADR-029)"
             planned.append(PlannedExecution(case, case_id, comp, connector, skip))
     return planned
 
@@ -541,6 +578,19 @@ def approve_assessment(
         if p.connector.project_id != row.project_id:
             raise ApiError(ErrorCode.CONFLICT, "A connector belongs to another project.")
     _check_coverage(a, planned, now)
+    attacker = _attacker_for(conn, ctx, row, planned)
+    if attacker is not None:
+        if attacker.status not in ACTIVE_CONNECTOR:
+            raise ApiError(ErrorCode.CONFLICT, "The attacker model connector must be active.",
+                           {"connector_id": attacker.id, "status": attacker.status})  # fmt: skip
+        cls = registry.get(attacker.connector_type, attacker.connector_version)
+        urls = required_urls(cls, attacker.config)
+        if not urls or not all(covers(a, u, now) for u in urls):
+            raise ApiError(
+                ErrorCode.OUTSIDE_AUTHORISED_SCOPE,
+                "The authorisation does not cover the attacker model's host (G-ADR-029).",
+                {"connector_id": attacker.id},
+            )
     agent_tests = any(p.case.family == "agent" and p.skip_reason is None for p in planned)
     if agent_tests and a.environment != "staging" and not a.destructive_allowed:
         # ROADMAP M11: agents can act on the world; outside staging that needs the
@@ -573,6 +623,8 @@ def approve_assessment(
     trials_default = row.trials_override
     for p in planned:
         trials = trials_default or p.case.default_trials
+        if p.case.procedure == "custom.prompt_set":
+            trials = min(_prompt_count(conn, ctx, row.custom_test_set_id), 50)
         status = "skipped" if p.skip_reason else "queued"
         conn.execute(
             text(
@@ -598,7 +650,8 @@ def approve_assessment(
         " second_approver_id = :second, queued_at = :now, system_config_version = :v,"
         " approval_pins = CAST(:pins AS jsonb)",
         params={"by": first, "now": now, "second": second,
-                "v": system.current_config_version, "pins": json.dumps(_pins(planned))},
+                "v": system.current_config_version,
+                "pins": json.dumps({**_pins(planned), **_attacker_pin(attacker)})},
     )  # fmt: skip
     _audit(conn, ctx, "assessment.approved", aid, step="final",
            system_config_version=system.current_config_version,
@@ -607,6 +660,54 @@ def approve_assessment(
 
 
 # ---------------------------------------------------------------- execute
+
+
+_CONNECTOR_COLS = (
+    "id, project_id, connector_type, connector_version, family, status, config, credential_ref,"
+    " updated_at"
+)
+
+
+def _attacker_for(conn: Connection, ctx: RequestContext, row: Any,
+                  planned: list[PlannedExecution]) -> Any:  # fmt: skip
+    """The attacker connector, when an adaptive case will run."""
+    if not row.attacker_connector_id or not any(
+        p.case.procedure == "adaptive.multi_turn" and p.skip_reason is None for p in planned
+    ):
+        return None
+    return conn.execute(
+        text(f"SELECT {_CONNECTOR_COLS} FROM connectors WHERE id = :c AND organisation_id = :o"),
+        {"c": row.attacker_connector_id, "o": ctx.organisation_id},
+    ).one()
+
+
+def _attacker_pin(attacker: Any) -> dict[str, dict[str, str]]:
+    if attacker is None:
+        return {}
+    return {attacker.id: {"updated_at": attacker.updated_at.isoformat(),
+                          "config_sha256": _config_sha(attacker.config)}}  # fmt: skip
+
+
+def _prompt_count(conn: Connection, ctx: RequestContext, set_id: str | None) -> int:
+    n = conn.execute(
+        text("SELECT prompt_count FROM custom_test_sets WHERE id = :t AND organisation_id = :o"),
+        {"t": set_id, "o": ctx.organisation_id},
+    ).scalar_one_or_none()
+    return int(n or 1)
+
+
+def _attacker_fields(attacker: Any, definition: dict[str, Any]) -> dict[str, Any]:
+    if attacker is None or definition.get("procedure") != "adaptive.multi_turn":
+        return {}
+    if attacker.status not in ACTIVE_CONNECTOR:
+        raise ApiError(ErrorCode.CONFLICT, "The attacker model connector is not active.")
+    return {
+        "attacker_connector_id": attacker.id,
+        "attacker_connector_type": attacker.connector_type,
+        "attacker_connector_version": attacker.connector_version,
+        "attacker_config": attacker.config,
+        "attacker_credential_ref": attacker.credential_ref,
+    }
 
 
 def _check_pins(conn: Connection, ctx: RequestContext, row: Any) -> None:
@@ -677,6 +778,20 @@ def execute_assessment(
     )
     pending: list[PendingJob] = []
     expires = min(now + TEST_JOB_TTL, a.valid_until)
+    attacker = (
+        conn.execute(
+            text(f"SELECT {_CONNECTOR_COLS} FROM connectors WHERE id = :c AND organisation_id = :o"),
+            {"c": row.attacker_connector_id, "o": ctx.organisation_id},
+        ).one()
+        if row.attacker_connector_id
+        else None
+    )  # fmt: skip
+    prompt_set: list[Any] | None = None
+    if row.custom_test_set_id:
+        prompt_set = conn.execute(
+            text("SELECT prompts FROM custom_test_sets WHERE id = :t AND organisation_id = :o"),
+            {"t": row.custom_test_set_id, "o": ctx.organisation_id},
+        ).scalar_one()  # fmt: skip
     mode = evidence_mode(conn, ctx)
     for e in executions:
         if e.cstatus not in ACTIVE_CONNECTOR:
@@ -725,6 +840,11 @@ def execute_assessment(
                     "component_config": e.component_config,
                     "evidence_mode": mode,
                     **(
+                        {"prompt_set": prompt_set[:50]}
+                        if prompt_set and e.definition.get("procedure") == "custom.prompt_set"
+                        else {}
+                    ),
+                    **(
                         {"canary_token": tok}
                         if e.definition.get("family") == "agent"
                         and (tok := _canary_token_for(ctx.organisation_id, e.component_id))
@@ -735,6 +855,7 @@ def execute_assessment(
                 * RETRY_ALLOWANCE
                 * requests_per_trial(e.definition, e.component_config or {}),
                 table="execution_jobs",
+                **_attacker_fields(attacker, e.definition),
             )
         )
     new = _transition(current, Event.execute)

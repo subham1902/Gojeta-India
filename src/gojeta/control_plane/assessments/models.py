@@ -34,6 +34,10 @@ class AssessmentCreate(BaseModel):
     test_profile: ProfileRef
     name: str = Field(min_length=1, max_length=200)
     trials_override: int | None = Field(default=None, ge=1, le=50)
+    # G-ADR-029: the attacker model for adaptive cases (an LLM connector in the same project)
+    attacker_connector_id: str | None = Field(default=None, pattern=_ID)
+    # An imported project test set (promptfoo) to run alongside the profile on LLM components
+    custom_test_set_id: str | None = Field(default=None, pattern=_ID)
 
     _clean = field_validator("name")(_nul)
 
@@ -56,6 +60,8 @@ class AssessmentOut(BaseModel):
     approved_by: str | None
     approved_at: datetime | None
     second_approver_id: str | None
+    attacker_connector_id: str | None = None
+    custom_test_set_id: str | None = None
     created_at: datetime
     updated_at: datetime
     submitted_at: datetime | None

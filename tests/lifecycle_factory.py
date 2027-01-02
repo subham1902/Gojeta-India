@@ -133,7 +133,7 @@ def activate(w: World, cid: str) -> None:
     validate(w, cid)
     assert run_once(w.env) is not None
     assert w.ingestor.ingest_once(10) == 1
-    assert w.get(cid)["status"] == "active"
+    assert w.get(cid)["status"] == "active", w.get(cid)
 
 
 def stream_results(w: World) -> list[tuple[str, dict[str, str]]]:

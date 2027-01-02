@@ -684,6 +684,11 @@ Defaults: the authorisation environment must be `staging` unless `destructive_al
 
 ---
 
+### M11A: Adaptive attacks with a customer-chosen attacker model (G-ADR-029)
+**Status (2 Jan 2027):** implemented in PR #32 except the PyRIT bridge; see G-ADR-029 "As built" and `docs/plan/milestones/JOURNEY-M06-M11.md` ("M11A outcome").
+
+Opt-in `adaptive-baseline` profile driven by an LLM connector the customer chooses as the attacker (a local OpenAI-compatible server or a hosted API with their own key); promptfoo red-team output imported as a project test set; the report discloses the attacker model and imported sets. No Gojeta-held model key.
+
 ### M12: Framework mapping, severity rubric, remediation, retest (v0.1 release)
 **Tables:**
 - `frameworks`: `id, key, version, title, source_url, licence_note, verified_on, verified_by`

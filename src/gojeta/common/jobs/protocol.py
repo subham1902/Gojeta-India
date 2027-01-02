@@ -160,6 +160,15 @@ class PresignedUpload(_Model):
     fields: dict[str, str]
 
 
+class AttackerRef(_Model):
+    """The customer-chosen attacker model for adaptive cases (G-ADR-029). Its credential is
+    sealed to the worker like the target's, bound to ``{job_id}:attacker``."""
+
+    connector_id: str
+    connector: ConnectorRef
+    credential_grant: CredentialGrant | None = None
+
+
 class JobEnvelope(_Model):
     job_id: str
     job_type: JobType
@@ -169,6 +178,7 @@ class JobEnvelope(_Model):
     authorisation_sha256: str
     connector: ConnectorRef
     credential_grant: CredentialGrant | None
+    attacker: AttackerRef | None = None
     payload: dict[str, Any]
     limits: JobLimits
     evidence_uploads: list[PresignedUpload]

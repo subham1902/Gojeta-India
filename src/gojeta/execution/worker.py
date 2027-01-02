@@ -72,6 +72,7 @@ from gojeta.connectors.base.contract import (
 )
 from gojeta.connectors.registry import Registry
 from gojeta.execution.evidence import evidence_hook
+from gojeta.execution.procedures import Attacker
 from gojeta.execution.test_runner import run_trials
 from gojeta.observability import configure_logging
 from gojeta.observability.tracing import configure_tracing
@@ -383,6 +384,7 @@ class Worker:
             organisation_id=envelope.organisation_id,
         )
         credential: SecretBytes | None = None
+        attacker_credential: SecretBytes | None = None
         slot_taken = False
         try:
             if claimed.delivery_count >= MAX_DELIVERIES:
@@ -403,8 +405,9 @@ class Worker:
             await self._claim_nonce(trusted, envelope)
             await self._check_switches(envelope)
             credential = await self._open_grant(trusted, envelope)
+            attacker_credential = await self._open_attacker_grant(trusted, envelope)
             slot_taken = await self._take_slot(envelope)
-            outcome = await self._run(envelope, credential)
+            outcome = await self._run(envelope, credential, attacker_credential)
         except _Stop as stop:
             if stop.dead_reason is not None:
                 await asyncio.to_thread(
@@ -419,9 +422,9 @@ class Worker:
             if slot_taken:
                 with contextlib.suppress(redis.RedisError):
                     await self._release_slot(envelope)
-        secrets = [] if credential is None else [credential.reveal()]
+        secrets = [c.reveal() for c in (credential, attacker_credential) if c is not None]
         outcome.result = _scrub_obj(outcome.result, secrets)
-        del credential
+        del credential, attacker_credential
         return await self._finish(trusted, envelope, started, outcome)
 
     async def _finish(
@@ -534,6 +537,26 @@ class Worker:
         except JobRejected:
             raise _failed("bad_grant") from None
 
+    async def _open_attacker_grant(
+        self, claimed: ClaimedJob, envelope: JobEnvelope
+    ) -> SecretBytes | None:
+        grant = None if envelope.attacker is None else envelope.attacker.credential_grant
+        if grant is None:
+            return None
+        marker = f"{claimed.stream}:{claimed.entry_id}"
+        ok = await asyncio.to_thread(
+            self._nonces.claim_once, f"grant:{envelope.job_id}:attacker", marker,
+            self._ttl(envelope),
+        )  # fmt: skip
+        if not ok:
+            raise _Stop(None, dead_reason="grant_reused")
+        try:
+            return open_credential(
+                grant, worker_private_key=self._worker_key, job_id=f"{envelope.job_id}:attacker"
+            )
+        except JobRejected:
+            raise _failed("bad_grant") from None
+
     def _inflight_key(self, envelope: JobEnvelope) -> str:
         return f"limits:ath:{envelope.authorisation_id}:inflight"
 
@@ -550,7 +573,10 @@ class Worker:
     async def _release_slot(self, envelope: JobEnvelope) -> None:
         await asyncio.to_thread(self._r.eval, _RELEASE_SLOT_LUA, 1, self._inflight_key(envelope))
 
-    async def _run(self, envelope: JobEnvelope, credential: SecretBytes | None) -> _Outcome:
+    async def _run(
+        self, envelope: JobEnvelope, credential: SecretBytes | None,
+        attacker_credential: SecretBytes | None = None,
+    ) -> _Outcome:  # fmt: skip
         case: TestCaseDef | None = None
         if envelope.job_type == "test.execute":
             try:
@@ -589,9 +615,24 @@ class Worker:
             sleep=self._sleep,
         )
         connector = cls()
+        attacker: Attacker | None = None
+        if envelope.attacker is not None and case is not None:
+            aref = envelope.attacker.connector
+            try:
+                acls = self._registry.get(aref.connector_type, aref.connector_version)
+                aconfig = acls.config_model.model_validate(aref.config)
+            except (KeyError, ValidationError):
+                return _Outcome("failed", "invalid_attacker", {})
+            actx = ConnectorContext(
+                config=aconfig, credential=attacker_credential, http=ctx.http, limits=guard,
+                deadline=deadline, cancel=cancel, sleep=self._sleep,
+            )  # fmt: skip
+            attacker = Attacker(acls(), actx, aref.connector_type,
+                                str(aref.config.get("model") or ""))  # fmt: skip
         outcome = await self._run_connector(
-            envelope, connector, ctx, cancel, deadline, now, case=case, guard=guard
-        )
+            envelope, connector, ctx, cancel, deadline, now, case=case, guard=guard,
+            attacker=attacker,
+        )  # fmt: skip
         if case is not None:
             return outcome  # limit refusals are limitations of the execution, not job failures
         if guard.refusal is not None and outcome.status != "cancelled":
@@ -611,6 +652,7 @@ class Worker:
         *,
         case: TestCaseDef | None = None,
         guard: AuthorisedLimitGuard | None = None,
+        attacker: "Attacker | None" = None,
     ) -> _Outcome:
         cancel_reason: list[str] = []
         watcher = asyncio.create_task(self._watch(envelope, cancel, cancel_reason))
@@ -618,7 +660,7 @@ class Worker:
         try:
             async with asyncio.timeout(remaining):
                 if case is not None:
-                    return await self._run_test(envelope, connector, ctx, case, guard)
+                    return await self._run_test(envelope, connector, ctx, case, guard, attacker)
                 if envelope.job_type == "connector.validate":
                     validation = await connector.validate_connection(ctx)
                     caps: list[str] = []
@@ -657,6 +699,7 @@ class Worker:
         ctx: ConnectorContext,
         case: TestCaseDef,
         guard: AuthorisedLimitGuard | None,
+        attacker: "Attacker | None" = None,
     ) -> _Outcome:
         payload = envelope.payload
         component_config = payload.get("component_config")
@@ -673,6 +716,10 @@ class Worker:
             connector,
             case,
             canary_probe=probe if probe.active else None,
+            attacker=attacker,
+            prompt_set=payload.get("prompt_set")
+            if isinstance(payload.get("prompt_set"), list)
+            else None,
             job_id=envelope.job_id,
             trials=int(payload["trials"]),
             component_config=component_config if isinstance(component_config, dict) else {},

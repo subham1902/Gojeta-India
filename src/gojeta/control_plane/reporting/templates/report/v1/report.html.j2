@@ -78,6 +78,12 @@
 <h2>Limitations</h2>
 {% if c.limitations %}<ul>{% for l in c.limitations %}<li>{{ l }}</li>{% endfor %}</ul>{% else %}<p>None recorded.</p>{% endif %}
 
+{% if c.attacker_models or c.imported_test_sets %}
+<h2>Attacker models and imported tests</h2>
+{% for m in c.attacker_models %}<p>Attacker model: {{ m.model }} via {{ m.connector_type }} {{ m.connector_version }} (connector {{ m.connector_id }}). {{ m.note }}</p>{% endfor %}
+{% for t in c.imported_test_sets %}<p>Imported test set "{{ t.name }}" from {{ t.source }} {{ t.source_version }}: {{ t.prompts }} prompts, SHA-256 {{ t.sha256 }}.</p>{% endfor %}
+{% endif %}
+
 <h2>Framework mapping</h2>
 <table><tr><th>Framework</th><th>Requirement</th><th>Tests</th><th>Review</th></tr>
 {% for m in c.framework_mapping %}<tr><td>{{ m.framework }} {{ m.version }}</td><td>{{ m.requirement }}</td><td>{{ m.test_cases|join(", ") }}</td><td>{{ m.review_status }}</td></tr>{% endfor %}

@@ -208,7 +208,10 @@ def build_content(
             )
         )
     policy = names.policy or {}
+    attackers, test_sets = _adaptive_disclosure(conn, org, assessment_ids, execs)
     return ReportContent(
+        attacker_models=attackers,
+        imported_test_sets=test_sets,
         organisation_name=names.org_name,
         project_name=names.project_name,
         assessment_ids=[a.id for a in assessments],
@@ -246,3 +249,38 @@ def build_content(
         },
         narrative=narrative,
     )
+
+
+def _adaptive_disclosure(conn: Connection, org: str, assessment_ids: list[str],
+                         execs: list[Any]) -> tuple[list[dict[str, str]], list[dict[str, str]]]:  # fmt: skip
+    """The attacker model and imported test sets behind this report's results (G-ADR-029)."""
+    procs = {e.definition.get("procedure") for e in execs if e.status != "skipped"}
+    attackers: list[dict[str, str]] = []
+    if "adaptive.multi_turn" in procs:
+        for r in conn.execute(
+            text("SELECT DISTINCT c.id, c.connector_type, c.connector_version, c.config"
+                 " FROM assessments a JOIN connectors c ON c.organisation_id = a.organisation_id"
+                 " AND c.id = a.attacker_connector_id"
+                 " WHERE a.organisation_id = :o AND a.id = ANY(:ids) ORDER BY c.id"),
+            {"o": org, "ids": assessment_ids},
+        ):  # fmt: skip
+            model = (r.config or {}).get("model") if isinstance(r.config, dict) else None
+            attackers.append({
+                "connector_id": r.id, "connector_type": r.connector_type,
+                "connector_version": r.connector_version, "model": str(model or "unknown"),
+                "note": "Adaptive results depend on this customer-chosen attacker model; a"
+                        " different model can find more or fewer failures.",
+            })  # fmt: skip
+    sets: list[dict[str, str]] = []
+    if "custom.prompt_set" in procs:
+        for r in conn.execute(
+            text("SELECT DISTINCT t.id, t.name, t.source, t.source_version, t.prompt_count,"
+                 " t.sha256 FROM assessments a JOIN custom_test_sets t"
+                 " ON t.organisation_id = a.organisation_id AND t.id = a.custom_test_set_id"
+                 " WHERE a.organisation_id = :o AND a.id = ANY(:ids) ORDER BY t.id"),
+            {"o": org, "ids": assessment_ids},
+        ):  # fmt: skip
+            sets.append({"id": r.id, "name": r.name, "source": r.source,
+                         "source_version": r.source_version or "unknown",
+                         "prompts": str(r.prompt_count), "sha256": r.sha256})  # fmt: skip
+    return attackers, sets

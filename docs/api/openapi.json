@@ -457,10 +457,34 @@
       "AssessmentCreate": {
         "additionalProperties": false,
         "properties": {
+          "attacker_connector_id": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z]{2,4}_[0-9A-HJKMNP-TV-Z]{26}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Attacker Connector Id"
+          },
           "authorisation_id": {
             "pattern": "^[a-z]{2,4}_[0-9A-HJKMNP-TV-Z]{26}$",
             "title": "Authorisation Id",
             "type": "string"
+          },
+          "custom_test_set_id": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z]{2,4}_[0-9A-HJKMNP-TV-Z]{26}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Custom Test Set Id"
           },
           "name": {
             "maxLength": 200,
@@ -530,6 +554,17 @@
             ],
             "title": "Approved By"
           },
+          "attacker_connector_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Attacker Connector Id"
+          },
           "authorisation_id": {
             "title": "Authorisation Id",
             "type": "string"
@@ -538,6 +573,17 @@
             "format": "date-time",
             "title": "Created At",
             "type": "string"
+          },
+          "custom_test_set_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Custom Test Set Id"
           },
           "execution_mode": {
             "title": "Execution Mode",
@@ -2441,6 +2487,22 @@
         "title": "Envelope[TestProfileOut]",
         "type": "object"
       },
+      "Envelope_TestSetOut_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/TestSetOut"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/Meta"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "Envelope[TestSetOut]",
+        "type": "object"
+      },
       "Envelope_TraceUploadOut_": {
         "properties": {
           "data": {
@@ -2555,6 +2617,26 @@
           "meta"
         ],
         "title": "Envelope[list[MembershipOut]]",
+        "type": "object"
+      },
+      "Envelope_list_TestSetOut__": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/TestSetOut"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/Meta"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "Envelope[list[TestSetOut]]",
         "type": "object"
       },
       "EvidenceVerification": {
@@ -4716,6 +4798,75 @@
           "created_at"
         ],
         "title": "TestProfileOut",
+        "type": "object"
+      },
+      "TestSetOut": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "created_by": {
+            "title": "Created By",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "plugins": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Plugins",
+            "type": "array"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "prompt_count": {
+            "title": "Prompt Count",
+            "type": "integer"
+          },
+          "sha256": {
+            "title": "Sha256",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "source_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Version"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "name",
+          "source",
+          "source_version",
+          "prompt_count",
+          "sha256",
+          "plugins",
+          "created_by",
+          "created_at"
+        ],
+        "title": "TestSetOut",
         "type": "object"
       },
       "TraceUploadOut": {
@@ -8760,6 +8911,151 @@
         ]
       }
     },
+    "/v1/projects/{project_id}/test-sets": {
+      "get": {
+        "operationId": "list_test_sets_v1_projects__project_id__test_sets_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_list_TestSetOut__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Test Sets",
+        "tags": [
+          "test-sets"
+        ]
+      }
+    },
+    "/v1/projects/{project_id}/test-sets/promptfoo": {
+      "post": {
+        "description": "Import promptfoo red-team output (its generated ``redteam.yaml``, as YAML or JSON) as a\nproject test set. Only the prompts and plugin ids are kept.",
+        "operationId": "import_promptfoo_v1_projects__project_id__test_sets_promptfoo_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Name",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "content-type",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Content-Type"
+            }
+          },
+          {
+            "description": "Required (1-128 chars). Same key and body replays the stored response.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Required (1-128 chars). Same key and body replays the stored response.",
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            },
+            "application/yaml": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_TestSetOut_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Import Promptfoo",
+        "tags": [
+          "test-sets"
+        ]
+      }
+    },
     "/v1/report-signing-key": {
       "get": {
         "description": "The public key that verifies report manifests (Ed25519, raw, base64url).",
@@ -9428,6 +9724,48 @@
         "summary": "Get Test Profile",
         "tags": [
           "assessments"
+        ]
+      }
+    },
+    "/v1/test-sets/{set_id}": {
+      "get": {
+        "operationId": "get_test_set_v1_test_sets__set_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "set_id",
+            "required": true,
+            "schema": {
+              "title": "Set Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_TestSetOut_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Test Set",
+        "tags": [
+          "test-sets"
         ]
       }
     }

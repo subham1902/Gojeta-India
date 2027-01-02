@@ -942,6 +942,44 @@ export interface paths {
         patch: operations["update_project_v1_projects__project_id__patch"];
         trace?: never;
     };
+    "/v1/projects/{project_id}/test-sets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Test Sets */
+        get: operations["list_test_sets_v1_projects__project_id__test_sets_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/projects/{project_id}/test-sets/promptfoo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Import Promptfoo
+         * @description Import promptfoo red-team output (its generated ``redteam.yaml``, as YAML or JSON) as a
+         *     project test set. Only the prompts and plugin ids are kept.
+         */
+        post: operations["import_promptfoo_v1_projects__project_id__test_sets_promptfoo_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/report-signing-key": {
         parameters: {
             query?: never;
@@ -1117,6 +1155,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/test-sets/{set_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Test Set */
+        get: operations["get_test_set_v1_test_sets__set_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1279,8 +1334,12 @@ export interface components {
         };
         /** AssessmentCreate */
         AssessmentCreate: {
+            /** Attacker Connector Id */
+            attacker_connector_id?: string | null;
             /** Authorisation Id */
             authorisation_id: string;
+            /** Custom Test Set Id */
+            custom_test_set_id?: string | null;
             /** Name */
             name: string;
             /** Project Id */
@@ -1297,6 +1356,8 @@ export interface components {
             approved_at: string | null;
             /** Approved By */
             approved_by: string | null;
+            /** Attacker Connector Id */
+            attacker_connector_id?: string | null;
             /** Authorisation Id */
             authorisation_id: string;
             /**
@@ -1304,6 +1365,8 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+            /** Custom Test Set Id */
+            custom_test_set_id?: string | null;
             /** Execution Mode */
             execution_mode: string;
             /** Finished At */
@@ -1933,6 +1996,11 @@ export interface components {
             data: components["schemas"]["TestProfileOut"];
             meta: components["schemas"]["Meta"];
         };
+        /** Envelope[TestSetOut] */
+        Envelope_TestSetOut_: {
+            data: components["schemas"]["TestSetOut"];
+            meta: components["schemas"]["Meta"];
+        };
         /** Envelope[TraceUploadOut] */
         Envelope_TraceUploadOut_: {
             data: components["schemas"]["TraceUploadOut"];
@@ -1968,6 +2036,12 @@ export interface components {
         Envelope_list_MembershipOut__: {
             /** Data */
             data: components["schemas"]["MembershipOut"][];
+            meta: components["schemas"]["Meta"];
+        };
+        /** Envelope[list[TestSetOut]] */
+        Envelope_list_TestSetOut__: {
+            /** Data */
+            data: components["schemas"]["TestSetOut"][];
             meta: components["schemas"]["Meta"];
         };
         /** EvidenceVerification */
@@ -2698,6 +2772,32 @@ export interface components {
             title: string;
             /** Version */
             version: string;
+        };
+        /** TestSetOut */
+        TestSetOut: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Created By */
+            created_by: string;
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Plugins */
+            plugins: string[];
+            /** Project Id */
+            project_id: string;
+            /** Prompt Count */
+            prompt_count: number;
+            /** Sha256 */
+            sha256: string;
+            /** Source */
+            source: string;
+            /** Source Version */
+            source_version: string | null;
         };
         /** TraceUploadOut */
         TraceUploadOut: {
@@ -4951,6 +5051,79 @@ export interface operations {
             };
         };
     };
+    list_test_sets_v1_projects__project_id__test_sets_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Envelope_list_TestSetOut__"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    import_promptfoo_v1_projects__project_id__test_sets_promptfoo_post: {
+        parameters: {
+            query: {
+                name: string;
+            };
+            header?: {
+                "content-type"?: string | null;
+                /** @description Required (1-128 chars). Same key and body replays the stored response. */
+                "Idempotency-Key"?: string | null;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+                "application/yaml": string;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Envelope_TestSetOut_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     report_signing_key_v1_report_signing_key_get: {
         parameters: {
             query?: never;
@@ -5325,6 +5498,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Envelope_TestProfileOut_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_test_set_v1_test_sets__set_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                set_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Envelope_TestSetOut_"];
                 };
             };
             /** @description Validation Error */
